@@ -188,6 +188,29 @@ def upload(rows: list[dict], window, budget_sec: int = 1200) -> str:
     return summary
 
 
+def trash_sources(sources: list[str]) -> int:
+    """출처가 sources 와 정확히 같은 행을 휴지통으로 옮긴다 (Notion 휴지통에서 복원 가능)."""
+    failed = 0
+    for source in sources:
+        ids, cursor = [], None
+        while True:
+            body = {"page_size": 100, "filter": {"property": "출처", "select": {"equals": _option(source)}}}
+            if cursor:
+                body["start_cursor"] = cursor
+            r = _request("POST", f"/data_sources/{_ds_id()}/query", body)
+            r.raise_for_status()
+            data = r.json()
+            ids += [p["id"] for p in data["results"]]
+            if not data.get("has_more"):
+                break
+            cursor = data["next_cursor"]
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            bad = sum(ex.map(lambda i: not _request("PATCH", f"/pages/{i}", {"archived": True}).ok, ids))
+        failed += bad
+        print(f"🗑️ {source}: 대상 {len(ids)}건 / 휴지통 {len(ids) - bad}건 / 실패 {bad}건")
+    return 1 if failed else 0
+
+
 def check() -> int:
     if not os.environ.get("NOTION_API_KEY"):
         print("❌ NOTION_API_KEY 가 없습니다 (GitHub Secrets 확인)")
@@ -206,4 +229,7 @@ def check() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(check() if "--check" in sys.argv else 0)
+    if "--check" in sys.argv:
+        sys.exit(check())
+    if "--trash-sources" in sys.argv:   # 이름은 '|' 로 구분
+        sys.exit(trash_sources([s.strip() for s in os.environ.get("TRASH_SOURCES", "").split("|") if s.strip()]))

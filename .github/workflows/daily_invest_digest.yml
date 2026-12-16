@@ -31,6 +31,10 @@ on:
         description: 'Notion 저장만 시험 (1 = 예, 드라이브·상태 저장 없음)'
         required: false
         default: '0'
+      trash_sources:
+        description: "Notion 에서 휴지통으로 옮길 출처 ('|' 구분, 입력하면 수집은 하지 않음)"
+        required: false
+        default: ''
 
 concurrency:
   group: invest-digest
@@ -60,7 +64,15 @@ jobs:
           NOTION_API_KEY: ${{ secrets.NOTION_API_KEY }}
         run: python notion_archive.py --check
 
+      - name: Notion 출처 삭제
+        if: github.event.inputs.trash_sources != ''
+        env:
+          NOTION_API_KEY: ${{ secrets.NOTION_API_KEY }}
+          TRASH_SOURCES: ${{ github.event.inputs.trash_sources }}
+        run: python notion_archive.py --trash-sources
+
       - name: Run pipeline
+        if: (github.event.inputs.trash_sources || '') == ''
         env:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
@@ -77,7 +89,7 @@ jobs:
         run: GEMINI_BUDGET_SEC=120 timeout -s ABRT 4800 python -X faulthandler -u main.py
 
       - name: Commit state (이미 처리한 항목/PDF 기록)
-        if: always() && github.event.inputs.notion_test != '1'
+        if: always() && github.event.inputs.notion_test != '1' && (github.event.inputs.trash_sources || '') == ''
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
