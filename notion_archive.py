@@ -10,13 +10,12 @@ import os
 import re
 import sys
 import time
+import unicodedata
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 import requests
-
-from common import normalize_link, normalize_title
 
 API = "https://api.notion.com/v1"
 NOTION_VERSION = "2025-09-03"
@@ -62,80 +61,85 @@ def _option(name: str) -> str:
     return re.sub(r"\s+", " ", str(name or "").replace(",", " ")).strip()[:100]
 
 
-def _row(kind, title, date, source, hint, candidate, score, link, body) -> dict:
-    title = re.sub(r"\s+", " ", str(title or "")).strip()[:200] or "(제목 없음)"
-    return {"구분": kind, "제목": title, "게시일": str(date or ""), "출처": _option(source),
-            "분류": hint or "", "후보": bool(candidate), "점수": score, "링크": (link or "")[:2000],
-            "본문": str(body or "")}
+_NEWS_TAG = re.compile(r"[\[\(【]\s*(속보|단독|종합\d*|1보|2보|상보|포토|영상)\s*[\]\)】]")
+
+
+def clean_title(title: str) -> str:
+    """제목에서 마크다운 기호, 대괄호류, 머리 장식기호, 이모지를 걷어낸다 (따옴표·괄호·숫자는 유지)."""
+    t = re.sub(r"\[([^\]]*)\]\(https?://[^)]*\)", r"\1", str(title or ""))
+    t = re.sub(r"https?://\S+", " ", t)
+    t = _NEWS_TAG.sub(" ", t)
+    t = re.sub(r"\*+|__+|~~|`+", "", t)
+    t = re.sub(r"[\[\]【】《》〈〉「」『』]", " ", t)
+    t = "".join(c for c in t if unicodedata.category(c) != "So" and c not in "\ufe0f\u200d\u20e3")
+    t = re.sub(r"\s+", " ", t).strip()
+    return re.sub(r"^[#>\-–—=·•ㆍ※|:/,.!\s]+", "", t).strip()
+
+
+def title_key(title: str, body: str = "") -> str:
+    """제목 기준 중복 키. 제목이 너무 짧으면(머리글 수준) 본문 앞부분을 붙여 오삭제를 막는다."""
+    key = re.sub(r"[^\w]", "", clean_title(title)).casefold()
+    if len(key) < 8:
+        key += re.sub(r"[^\w]", "", str(body or "")).casefold()[:120]
+    return key
+
+
+def _row(kind, title, source, link, body) -> dict:
+    return {"구분": kind, "제목": clean_title(title)[:200] or "(제목 없음)", "출처": _option(source),
+            "링크": (link or "")[:2000], "본문": str(body or "")}
 
 
 def build_rows(arts, tgs, yts, pdf_rows, pdf_body, pdf_links) -> list[dict]:
-    rows = []
-    for a in arts:
-        kind = "뉴스" if a.get("구분") == "뉴스·미디어" else "리서치"
-        rows.append(_row(kind, a["제목"], a.get("게시일"), a.get("출처"), a.get("분류힌트"),
-                         a.get("후보") == "Y", a.get("점수"), a.get("링크"), a.get("본문")))
-    for t in tgs:
-        first = next((l for l in t["내용"].splitlines() if l.strip()), "")
-        rows.append(_row("텔레그램", first[:90], t.get("시각"), t.get("채널"), t.get("분류힌트"),
-                         t.get("후보") == "Y", t.get("점수"), t.get("링크"), t["내용"]))
-    for y in yts:
-        rows.append(_row("영상", y["제목"], y.get("게시일"), y.get("채널"), y.get("분류힌트"),
-                         y.get("후보") == "Y", y.get("점수"), y.get("링크"), y.get("영상분석")))
+    """중복이 겹치면 앞의 것이 남으므로 뉴스·리서치 → PDF → 영상 → 텔레그램 순."""
+    rows = [_row("뉴스" if a.get("구분") == "뉴스·미디어" else "리서치", a["제목"], a.get("출처"),
+                 a.get("링크"), a.get("본문")) for a in arts]
     full = {}
     for b in pdf_body:
         full[b["파일명"]] = full.get(b["파일명"], "") + b["본문"]
     for p in pdf_rows:
         name = p["파일명"]
-        link, sent_at = pdf_links.get(name, ("", ""))
-        title = re.sub(r"^\[[^\]]*\]\s*|\.pdf$", "", name, flags=re.I)
-        rows.append(_row("PDF", title, sent_at, p.get("채널"), p.get("분류힌트"),
-                         not p.get("제외사유"), p.get("점수"), link, full.get(name) or p.get("첫쪽미리보기")))
+        title = re.sub(r"^\[[^\]]*\]\s*|\.pdf$", "", name, flags=re.I).replace("_", " ")
+        rows.append(_row("PDF", title, p.get("채널"), pdf_links.get(name, ("", ""))[0],
+                         full.get(name) or p.get("첫쪽미리보기")))
+    rows += [_row("영상", y["제목"], y.get("채널"), y.get("링크"), "") for y in yts]
+    for t in tgs:
+        first = ""   # 첫 줄이 머리글뿐이면 다음 줄까지 이어 붙인다
+        for line in t["내용"].splitlines():
+            first = f"{first} {clean_title(line)}".strip()
+            if len(first) >= 8:
+                break
+        rows.append(_row("텔레그램", first[:90], t.get("채널"), t.get("링크"), t["내용"]))
     return rows
 
 
-def _keys(kind, link, title, date) -> list[tuple]:
-    """중복 판단: 링크가 있으면 (구분, 링크), 없으면 (구분, 제목, 날짜)."""
-    nl = normalize_link(link)
-    return [(kind, nl)] if nl else [(kind, normalize_title(title), (date or "")[:10])]
-
-
-def _existing_keys(since: str) -> set:
-    keys, cursor = set(), None
+def _query_pages(flt: dict) -> list[dict]:
+    pages, cursor = [], None
     while True:
-        body = {"page_size": 100, "filter": {"or": [
-            {"property": "게시일", "date": {"on_or_after": since}},
-            {"property": "게시일", "date": {"is_empty": True}}]}}
+        body = {"page_size": 100, "filter": flt}
         if cursor:
             body["start_cursor"] = cursor
         r = _request("POST", f"/data_sources/{_ds_id()}/query", body)
         r.raise_for_status()
         data = r.json()
-        for page in data["results"]:
-            pr = page["properties"]
-            keys.update(_keys((pr["구분"]["select"] or {}).get("name"), pr["링크"]["url"],
-                              "".join(t["plain_text"] for t in pr["제목"]["title"]),
-                              (pr["게시일"]["date"] or {}).get("start")))
+        pages += data["results"]
         if not data.get("has_more"):
-            return keys
+            return pages
         cursor = data["next_cursor"]
 
 
-def _payload(row: dict) -> dict:
+def _existing_keys(since: str) -> set:
+    pages = _query_pages({"property": "수집일", "date": {"on_or_after": since}})
+    return {title_key("".join(t["plain_text"] for t in p["properties"]["제목"]["title"])) for p in pages}
+
+
+def _payload(row: dict, collected: str) -> dict:
     props = {
         "제목": {"title": [{"text": {"content": row["제목"]}}]},
         "구분": {"select": {"name": row["구분"]}},
-        "후보": {"checkbox": row["후보"]},
+        "수집일": {"date": {"start": collected}},
     }
-    if row["게시일"]:
-        d = row["게시일"].strip()
-        props["게시일"] = {"date": {"start": d.replace(" ", "T") + ":00+09:00" if len(d) == 16 else d[:10]}}
     if row["출처"]:
         props["출처"] = {"select": {"name": row["출처"]}}
-    if row["분류"]:
-        props["분류"] = {"select": {"name": row["분류"]}}
-    if isinstance(row["점수"], (int, float)):
-        props["점수"] = {"number": row["점수"]}
     if row["링크"].startswith("http"):
         props["링크"] = {"url": row["링크"]}
     text = row["본문"].strip()[:CHUNK * MAX_BLOCKS]
@@ -150,15 +154,15 @@ def _payload(row: dict) -> dict:
 def upload(rows: list[dict], window, budget_sec: int = 1200) -> str:
     """rows 를 Notion 에 추가. 반환: 요약 문자열. 일부가 실패하면 RuntimeError."""
     started = time.monotonic()
-    seen = _existing_keys(f"{window[0] - timedelta(days=2):%Y-%m-%d}")
+    collected = f"{window[1]:%Y-%m-%d}"
+    seen = _existing_keys(f"{window[1] - timedelta(days=7):%Y-%m-%d}")   # 최근 7일 + 오늘 것과 제목 비교
     todo = []
     for row in rows:
-        ks = _keys(row["구분"], row["링크"], row["제목"], row["게시일"])
-        if any(k in seen for k in ks):
+        k = title_key(row["제목"], row["본문"])
+        if k in seen:
             continue
-        seen.update(ks)
+        seen.add(k)
         todo.append(row)
-    todo.sort(key=lambda r: not r["후보"])   # 시간이 모자라도 후보부터 저장
     stats = {"저장": 0, "실패": 0, "시간초과": 0}
     errors = []
 
@@ -170,7 +174,7 @@ def upload(rows: list[dict], window, budget_sec: int = 1200) -> str:
             stats["실패"] += 1
             return
         try:
-            r = _request("POST", "/pages", _payload(row))
+            r = _request("POST", "/pages", _payload(row, collected))
             err = "" if r.ok else f"{r.status_code} {r.json().get('message', '')[:200]}"
         except Exception as e:
             err = f"{type(e).__name__}: {e}"[:200]
@@ -192,18 +196,9 @@ def trash_sources(sources: list[str]) -> int:
     """출처가 sources 와 정확히 같은 행을 휴지통으로 옮긴다 (Notion 휴지통에서 복원 가능)."""
     failed = 0
     for source in sources:
-        ids, cursor = [], None
-        while True:
-            body = {"page_size": 100, "filter": {"property": "출처", "select": {"equals": _option(source)}}}
-            if cursor:
-                body["start_cursor"] = cursor
-            r = _request("POST", f"/data_sources/{_ds_id()}/query", body)
-            r.raise_for_status()
-            data = r.json()
-            ids += [p["id"] for p in data["results"]]
-            if not data.get("has_more"):
-                break
-            cursor = data["next_cursor"]
+        flt = ({"property": "수집일", "date": {"is_empty": True}} if source == "@undated"   # 수집일 없는 옛 행
+               else {"property": "출처", "select": {"equals": _option(source)}})
+        ids = [p["id"] for p in _query_pages(flt)]
         with ThreadPoolExecutor(max_workers=3) as ex:
             bad = sum(ex.map(lambda i: not _request("PATCH", f"/pages/{i}", {"archived": True}).ok, ids))
         failed += bad
@@ -220,7 +215,7 @@ def check() -> int:
         print(f"❌ {r.status_code}: {r.json().get('message')}")
         print("   401 = 토큰 오류 / 404 = DB 의 '연결'에 통합이 추가되지 않음")
         return 1
-    missing = {"제목", "게시일", "구분", "출처", "분류", "후보", "점수", "링크"} - set(r.json()["properties"])
+    missing = {"제목", "구분", "출처", "링크", "수집일", "확인"} - set(r.json()["properties"])
     if missing:
         print(f"❌ DB 에 없는 칸: {missing}")
         return 1

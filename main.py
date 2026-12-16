@@ -313,7 +313,7 @@ def main():
     try:   # 후보 기사 본문: 언론사 원문 페이지 우선(네이버 봇 차단), 실패 시 네이버 본문, 그래도 없으면 '없음'
         from article_body import attach_article_bodies
         body_stat = attach_article_bodies(items)
-        log.append(("기사 본문 수집(후보)", f"원문 {body_stat['원문']}건 / 네이버 본문 {body_stat['네이버']}건 / 없음 {body_stat['없음']}건"))
+        log.append(("기사 본문 수집", f"원문 {body_stat['원문']}건 / 네이버 본문 {body_stat['네이버']}건 / 없음 {body_stat['없음']}건"))
         print(f"📰 기사 본문: {body_stat}")
     except Exception as e:
         log.append(("기사 본문 수집(후보)", f"실패: {type(e).__name__}: {str(e)[:80]}"))
@@ -336,7 +336,7 @@ def main():
         videos = []
         log.append(("유튜브 목록", f"실패: {e}"))
         traceback.print_exc()
-    yt_new = [v for v in videos if not seen.is_seen(v)]
+    yt_new = [v for v in videos if notion_test or not seen.is_seen(v)]
     transcript_path = None
     if TRANSCRIPTS_ON_ACTIONS and yt_new:
         from youtube_transcripts import extract_transcripts, write_transcript_excel
@@ -345,11 +345,11 @@ def main():
         write_transcript_excel(yt_new, transcript_path)
     annotate(yt_new, ("제목",), tickers)
     try:
-        if yt_new:
+        if yt_new and os.environ.get("YOUTUBE_ANALYZE") == "1":   # 영상 요약은 기본 꺼짐: 제목·링크만
             from youtube_gemini import analyze
             _r = {}; _t = __import__("threading").Thread(target=lambda: _r.update(r=analyze(yt_new)), daemon=True); _t.start(); _t.join(int(os.environ.get("GEMINI_BUDGET_SEC", "900"))); log.append(("유튜브 Gemini 분석", _r.get("r", "시간초과 또는 오류로 건너뜀")))
         else:
-            log.append(("유튜브 Gemini 분석", "대상 없음(건너뜀)"))
+            log.append(("유튜브 Gemini 분석", "꺼짐 또는 대상 없음"))
     except Exception as e:
         log.append(("유튜브 Gemini 분석", f"실패: {type(e).__name__}: {str(e)[:80]}"))
         traceback.print_exc()
