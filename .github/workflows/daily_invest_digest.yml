@@ -27,6 +27,10 @@ on:
         description: '과거 재수집용 구간 종료 시각 (예: 2026-10-02 08:00, 비우면 자동)'
         required: false
         default: ''
+      notion_test:
+        description: 'Notion 저장만 시험 (1 = 예, 드라이브·상태 저장 없음)'
+        required: false
+        default: '0'
 
 concurrency:
   group: invest-digest
@@ -50,6 +54,12 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Notion 연결 확인 (시험 모드)
+        if: github.event.inputs.notion_test == '1'
+        env:
+          NOTION_API_KEY: ${{ secrets.NOTION_API_KEY }}
+        run: python notion_archive.py --check
+
       - name: Run pipeline
         env:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
@@ -59,6 +69,7 @@ jobs:
           GOOGLE_DRIVE_PARENT_FOLDER_ID: ${{ secrets.GOOGLE_DRIVE_PARENT_FOLDER_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           NOTION_API_KEY: ${{ secrets.NOTION_API_KEY }}
+          NOTION_TEST: ${{ github.event.inputs.notion_test }}
           FORCE_RUN: ${{ github.event.inputs.force_run }}
           WINDOW_END: ${{ github.event.inputs.window_end }}
           # 자막 추출은 클라우드 IP가 차단되는 경우가 많아 기본 꺼짐. PC에서 `python main.py --youtube-only` 로 처리.
@@ -66,7 +77,7 @@ jobs:
         run: GEMINI_BUDGET_SEC=120 timeout -s ABRT 3300 python -X faulthandler -u main.py
 
       - name: Commit state (이미 처리한 항목/PDF 기록)
-        if: always()
+        if: always() && github.event.inputs.notion_test != '1'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"

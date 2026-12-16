@@ -273,7 +273,8 @@ def run_youtube_only(upload: bool):
 # ───────────── 메인 ─────────────
 def main():
     args = set(sys.argv[1:])
-    upload = "--no-upload" not in args
+    notion_test = os.environ.get("NOTION_TEST") == "1"   # Notion 저장만 시험: 드라이브 업로드·상태 저장 없음, 이미 수집한 항목도 포함
+    upload = "--no-upload" not in args and not notion_test
     if "--youtube-only" in args:
         return run_youtube_only(upload)
 
@@ -304,7 +305,8 @@ def main():
     items, dropped_old = filter_window(items)
     items = dedupe(items)
     seen = SeenState()
-    items = seen.filter_new(items)
+    if not notion_test:
+        items = seen.filter_new(items)
     log.append(("기사·리서치 정리", f"수집 {n0} → 구간밖 {dropped_old}건 제거 → 중복/이전 실행분 제거 후 {len(items)}건"))
     annotate(items, ("제목",), tickers)
     items.sort(key=lambda i: (i["후보"] != "Y", -i["점수"]))
@@ -359,7 +361,7 @@ def main():
 
     # 3) 텔레그램 + PDF
     tgs, pdf_rows, pdf_body, pdf_paths, pdf_hash = [], [], [], [], {}
-    known = load_hashes()
+    known = set() if notion_test else load_hashes()
     pdf_links = {}
     try:
         msgs, pdf_raw = [], []
@@ -418,6 +420,11 @@ def main():
     if not (arts or tgs or yts or pdf_rows):
         print("❌ 수집된 데이터가 전혀 없습니다 (모든 수집기 실패 가능).")
         sys.exit(1)
+    if notion_test:
+        import notion_archive
+        rows = notion_archive.build_rows(arts, tgs, yts, pdf_rows, pdf_body, pdf_links)
+        print(f"🗂️ Notion 시험 저장: {notion_archive.upload(rows, window, int(os.environ.get('NOTION_BUDGET_SEC', '1200')))}")
+        return
     if not upload:
         return
 
