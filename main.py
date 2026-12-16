@@ -6,7 +6,7 @@
        python main.py --no-upload      # 로컬 테스트: 업로드/상태저장 없이 파일만 생성
 
 수집 구간(전 수집기 공통): 어제 00:00 ~ 오늘 00:00 KST  (common.get_window 참고)
-노션 업로드는 제거되었다. 결과물은 엑셀 + 후보목록(txt) 이고, Claude가 이 파일을 읽어 리포트를 만든다.
+결과물은 엑셀 + 후보목록(txt) 이고, NOTION_API_KEY 가 있으면 Notion 아카이브에도 저장한다 (notion_archive.py).
 
 출력 파일 (downloads/ -> 드라이브 '{오늘}_주식리포트_모음' 폴더)
   {오늘}_투자데이터_통합.xlsx   시트: 00_안내 / 기사_리서치 / 텔레그램 / 유튜브 / PDF목록 / PDF정독본 / 주가
@@ -238,7 +238,7 @@ def write_workbook(path, window, log_lines, arts, tgs, yts, pdf_rows, pdf_body, 
         _df(info, columns=["항목", "내용"]).to_excel(w, sheet_name="00_안내", index=False)
         a_cols = ["ID", "후보", "점수", "분류힌트", "구분", "출처", "제목", "게시일", "링크", "본문", "본문출처", "제외사유"]
         _df(arts, columns=a_cols).to_excel(w, sheet_name="기사_리서치", index=False)
-        t_cols = ["ID", "후보", "점수", "분류힌트", "시각", "채널", "내용", "제외사유"]
+        t_cols = ["ID", "후보", "점수", "분류힌트", "시각", "채널", "내용", "링크", "제외사유"]
         _df(tgs, columns=t_cols).to_excel(w, sheet_name="텔레그램", index=False)
         y_cols = ["ID", "후보", "점수", "분류힌트", "채널", "제목", "게시일", "링크", "길이(분)", "자막상태", "영상분석", "제외사유"]
         _df(yts, columns=y_cols).to_excel(w, sheet_name="유튜브", index=False)
@@ -360,10 +360,11 @@ def main():
     # 3) 텔레그램 + PDF
     tgs, pdf_rows, pdf_body, pdf_paths, pdf_hash = [], [], [], [], {}
     known = load_hashes()
+    pdf_links = {}
     try:
         msgs, pdf_raw = [], []
         try:
-            asyncio.run(asyncio.wait_for(run_telegram_digest(DOWNLOAD_DIR, msgs, pdf_raw), int(os.environ.get("TELEGRAM_BUDGET_SEC", "1200"))))
+            asyncio.run(asyncio.wait_for(run_telegram_digest(DOWNLOAD_DIR, msgs, pdf_raw, pdf_links), int(os.environ.get("TELEGRAM_BUDGET_SEC", "1200"))))
         except asyncio.TimeoutError:   # 시간 초과여도 그때까지 모은 메시지·PDF는 버리지 않는다 (2026-11-10 전부 0건이 된 원인)
             print(f"⚠️ 텔레그램 시간 초과 - 부분 결과 사용: 메시지 {len(msgs)}건, PDF {len(pdf_raw)}건")
             msgs.reverse()
@@ -446,6 +447,15 @@ def main():
     if core_ok:
         last_run.parent.mkdir(parents=True, exist_ok=True)
         last_run.write_text(date_label)
+    # 7) Notion 저장 (엑셀과 병행 중 - 실패해도 드라이브 결과는 유지, 경고만 남김)
+    if os.environ.get("NOTION_API_KEY"):
+        try:
+            import notion_archive
+            rows = notion_archive.build_rows(arts, tgs, yts, pdf_rows, pdf_body, pdf_links)
+            print(f"🗂️ Notion: {notion_archive.upload(rows, window, int(os.environ.get('NOTION_BUDGET_SEC', '1200')))}")
+        except Exception as e:
+            print(f"::warning title=Notion 저장 실패::{type(e).__name__}: {str(e)[:500]}")
+            traceback.print_exc()
     if failed:
         print(f"\n❌ 업로드 실패 {len(failed)}건: {failed}")
         if not core_ok:   # 핵심 파일(후보목록·엑셀) 실패만 '실행 실패'. PDF 몇 개 실패는 해시를 기록하지 않아 다음 실행이 다시 올린다.

@@ -1,7 +1,7 @@
 name: Daily Invest Digest (통합)
 
 # 하나의 잡이 전부 수행: 사이트 45곳 + 네이버 뉴스 + 유튜브 22채널 + 텔레그램(대화/PDF) + 주가
-#  -> 엑셀/후보목록 생성 -> 구글 드라이브 업로드.  노션 업로드는 없음.
+#  -> 엑셀/후보목록 생성 -> 구글 드라이브 업로드 + Notion 아카이브 저장.
 # 수집 구간: 어제 00:00 ~ 오늘 00:00 KST (common.py). 이미 성공한 날짜는 다시 실행해도 자동으로 건너뜀(FORCE_RUN=1 로 강제).
 
 on:
@@ -58,6 +58,7 @@ jobs:
           GAS_WEBHOOK_URL: ${{ secrets.GAS_WEBHOOK_URL }}
           GOOGLE_DRIVE_PARENT_FOLDER_ID: ${{ secrets.GOOGLE_DRIVE_PARENT_FOLDER_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          NOTION_API_KEY: ${{ secrets.NOTION_API_KEY }}
           FORCE_RUN: ${{ github.event.inputs.force_run }}
           WINDOW_END: ${{ github.event.inputs.window_end }}
           # 자막 추출은 클라우드 IP가 차단되는 경우가 많아 기본 꺼짐. PC에서 `python main.py --youtube-only` 로 처리.

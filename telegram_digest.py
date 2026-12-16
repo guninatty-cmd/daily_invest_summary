@@ -13,7 +13,7 @@ from drive_upload import sanitize_filename
 import domestic_filter
 
 
-async def run_telegram_digest(download_dir: str = "downloads", messages=None, pdf_paths=None):
+async def run_telegram_digest(download_dir: str = "downloads", messages=None, pdf_paths=None, pdf_links=None):
     """반환: (messages: list[dict], pdf_paths: list[str])
     messages/pdf_paths 리스트를 밖에서 넘기면 거기에 계속 쌓는다 -> 전체 시간 초과로 취소돼도 그때까지 모은 것을 쓸 수 있다."""
     start, end = get_window()
@@ -23,6 +23,7 @@ async def run_telegram_digest(download_dir: str = "downloads", messages=None, pd
 
     messages = [] if messages is None else messages
     pdf_paths = [] if pdf_paths is None else pdf_paths
+    pdf_links = {} if pdf_links is None else pdf_links   # PDF 파일명 -> (텔레그램 링크, 보낸 시각)
     seen_hashes = set()
     os.makedirs(download_dir, exist_ok=True)
 
@@ -34,6 +35,10 @@ async def run_telegram_digest(download_dir: str = "downloads", messages=None, pd
                 continue
             chat = dialog.name
             clean_chat = sanitize_filename(chat)
+            username = getattr(dialog.entity, "username", None)
+            # 공개 채널은 t.me/이름/번호, 비공개 채널·슈퍼그룹은 t.me/c/ID/번호 (참여자만 열림), 일반 그룹은 링크 없음
+            base_link = (f"https://t.me/{username}" if username
+                         else f"https://t.me/c/{dialog.entity.id}" if dialog.is_channel else "")
             async for message in client.iter_messages(dialog.id):
                 msg_dt = message.date.astimezone(KST)
                 if msg_dt < start:
@@ -41,8 +46,9 @@ async def run_telegram_digest(download_dir: str = "downloads", messages=None, pd
                 if msg_dt >= end:      # 구간 이후(07:00 이후) 메시지는 다음 날 구간으로 넘긴다
                     continue
                 text = message.text or ""
+                link = f"{base_link}/{message.id}" if base_link else ""
                 if text.strip():
-                    messages.append({"시각": msg_dt.strftime('%Y-%m-%d %H:%M'), "채널": chat, "내용": text})
+                    messages.append({"시각": msg_dt.strftime('%Y-%m-%d %H:%M'), "채널": chat, "내용": text, "링크": link})
 
                 if message.file and message.file.ext == '.pdf':
                     name = message.file.name or 'document.pdf'
@@ -63,6 +69,7 @@ async def run_telegram_digest(download_dir: str = "downloads", messages=None, pd
                         else:
                             seen_hashes.add(h)
                             pdf_paths.append(filepath)
+                            pdf_links[os.path.basename(filepath)] = (link, msg_dt.strftime('%Y-%m-%d %H:%M'))
                         await asyncio.sleep(2)
                     except Exception as e:
                         print(f"⚠️ PDF 다운로드 실패 (건너뜀): {e}")
