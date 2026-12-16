@@ -18,7 +18,7 @@ from bs4 import BeautifulSoup
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
            "Accept-Language": "ko-KR,ko;q=0.9"}
-BODY_MAX = 3000
+BODY_MAX = 20000   # 원문 전체 저장 (비정상적으로 긴 페이지만 자름)
 MIN_BODY = 150
 BODY_SELECTORS = ["[itemprop=articleBody]", "#dic_area", "#newsct_article", "#articleBody", "#article-view-content-div",
                   "#articletxt", "#article_txt", "#newsEndContents", ".article_body", ".article-body", ".articleBody",
@@ -134,9 +134,9 @@ def _fetch_via_selenium(items: list, budget_sec: int):
         driver.quit()
 
 
-def attach_article_bodies(items: list, workers=8, selenium_budget_sec=420) -> dict:
-    """후보=Y 기사에 본문을 붙인다. 반환: 집계 dict"""
-    cands = [it for it in items if it.get("후보") == "Y"]
+def attach_article_bodies(items: list, workers=12, selenium_budget_sec=600) -> dict:
+    """모든 기사에 본문을 붙인다(네이버 링크는 언론사 원문 링크로 교체). 반환: 집계 dict"""
+    cands = sorted(items, key=lambda it: it.get("후보") != "Y")   # 후보 먼저
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
         list(ex.map(_fetch_via_requests, cands))
     try:

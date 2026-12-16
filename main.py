@@ -6,7 +6,7 @@
        python main.py --no-upload      # 로컬 테스트: 업로드/상태저장 없이 파일만 생성
 
 수집 구간(전 수집기 공통): 어제 00:00 ~ 오늘 00:00 KST  (common.get_window 참고)
-노션 업로드는 제거되었다. 결과물은 엑셀 + 후보목록(txt) 이고, Claude가 이 파일을 읽어 리포트를 만든다.
+결과물은 엑셀 + 후보목록(txt) 이고, NOTION_API_KEY 가 있으면 Notion 아카이브에도 저장한다 (notion_archive.py).
 
 출력 파일 (downloads/ -> 드라이브 '{오늘}_주식리포트_모음' 폴더)
   {오늘}_투자데이터_통합.xlsx   시트: 00_안내 / 기사_리서치 / 텔레그램 / 유튜브 / PDF목록 / PDF정독본 / 주가
@@ -238,7 +238,7 @@ def write_workbook(path, window, log_lines, arts, tgs, yts, pdf_rows, pdf_body, 
         _df(info, columns=["항목", "내용"]).to_excel(w, sheet_name="00_안내", index=False)
         a_cols = ["ID", "후보", "점수", "분류힌트", "구분", "출처", "제목", "게시일", "링크", "본문", "본문출처", "제외사유"]
         _df(arts, columns=a_cols).to_excel(w, sheet_name="기사_리서치", index=False)
-        t_cols = ["ID", "후보", "점수", "분류힌트", "시각", "채널", "내용", "제외사유"]
+        t_cols = ["ID", "후보", "점수", "분류힌트", "시각", "채널", "내용", "링크", "제외사유"]
         _df(tgs, columns=t_cols).to_excel(w, sheet_name="텔레그램", index=False)
         y_cols = ["ID", "후보", "점수", "분류힌트", "채널", "제목", "게시일", "링크", "길이(분)", "자막상태", "영상분석", "제외사유"]
         _df(yts, columns=y_cols).to_excel(w, sheet_name="유튜브", index=False)
@@ -273,7 +273,8 @@ def run_youtube_only(upload: bool):
 # ───────────── 메인 ─────────────
 def main():
     args = set(sys.argv[1:])
-    upload = "--no-upload" not in args
+    notion_test = os.environ.get("NOTION_TEST") == "1"   # Notion 저장만 시험: 드라이브 업로드·상태 저장 없음, 이미 수집한 항목도 포함
+    upload = "--no-upload" not in args and not notion_test
     if "--youtube-only" in args:
         return run_youtube_only(upload)
 
@@ -304,14 +305,15 @@ def main():
     items, dropped_old = filter_window(items)
     items = dedupe(items)
     seen = SeenState()
-    items = seen.filter_new(items)
+    if not notion_test:
+        items = seen.filter_new(items)
     log.append(("기사·리서치 정리", f"수집 {n0} → 구간밖 {dropped_old}건 제거 → 중복/이전 실행분 제거 후 {len(items)}건"))
     annotate(items, ("제목",), tickers)
     items.sort(key=lambda i: (i["후보"] != "Y", -i["점수"]))
     try:   # 후보 기사 본문: 언론사 원문 페이지 우선(네이버 봇 차단), 실패 시 네이버 본문, 그래도 없으면 '없음'
         from article_body import attach_article_bodies
         body_stat = attach_article_bodies(items)
-        log.append(("기사 본문 수집(후보)", f"원문 {body_stat['원문']}건 / 네이버 본문 {body_stat['네이버']}건 / 없음 {body_stat['없음']}건"))
+        log.append(("기사 본문 수집", f"원문 {body_stat['원문']}건 / 네이버 본문 {body_stat['네이버']}건 / 없음 {body_stat['없음']}건"))
         print(f"📰 기사 본문: {body_stat}")
     except Exception as e:
         log.append(("기사 본문 수집(후보)", f"실패: {type(e).__name__}: {str(e)[:80]}"))
@@ -334,7 +336,7 @@ def main():
         videos = []
         log.append(("유튜브 목록", f"실패: {e}"))
         traceback.print_exc()
-    yt_new = [v for v in videos if not seen.is_seen(v)]
+    yt_new = [v for v in videos if notion_test or not seen.is_seen(v)]
     transcript_path = None
     if TRANSCRIPTS_ON_ACTIONS and yt_new:
         from youtube_transcripts import extract_transcripts, write_transcript_excel
@@ -343,11 +345,11 @@ def main():
         write_transcript_excel(yt_new, transcript_path)
     annotate(yt_new, ("제목",), tickers)
     try:
-        if yt_new:
+        if yt_new and os.environ.get("YOUTUBE_ANALYZE") == "1":   # 영상 요약은 기본 꺼짐: 제목·링크만
             from youtube_gemini import analyze
             _r = {}; _t = __import__("threading").Thread(target=lambda: _r.update(r=analyze(yt_new)), daemon=True); _t.start(); _t.join(int(os.environ.get("GEMINI_BUDGET_SEC", "900"))); log.append(("유튜브 Gemini 분석", _r.get("r", "시간초과 또는 오류로 건너뜀")))
         else:
-            log.append(("유튜브 Gemini 분석", "대상 없음(건너뜀)"))
+            log.append(("유튜브 Gemini 분석", "꺼짐 또는 대상 없음"))
     except Exception as e:
         log.append(("유튜브 Gemini 분석", f"실패: {type(e).__name__}: {str(e)[:80]}"))
         traceback.print_exc()
@@ -359,11 +361,12 @@ def main():
 
     # 3) 텔레그램 + PDF
     tgs, pdf_rows, pdf_body, pdf_paths, pdf_hash = [], [], [], [], {}
-    known = load_hashes()
+    known = set() if notion_test else load_hashes()
+    pdf_links = {}
     try:
         msgs, pdf_raw = [], []
         try:
-            asyncio.run(asyncio.wait_for(run_telegram_digest(DOWNLOAD_DIR, msgs, pdf_raw), int(os.environ.get("TELEGRAM_BUDGET_SEC", "1200"))))
+            asyncio.run(asyncio.wait_for(run_telegram_digest(DOWNLOAD_DIR, msgs, pdf_raw, pdf_links), int(os.environ.get("TELEGRAM_BUDGET_SEC", "1200"))))
         except asyncio.TimeoutError:   # 시간 초과여도 그때까지 모은 메시지·PDF는 버리지 않는다 (2026-11-10 전부 0건이 된 원인)
             print(f"⚠️ 텔레그램 시간 초과 - 부분 결과 사용: 메시지 {len(msgs)}건, PDF {len(pdf_raw)}건")
             msgs.reverse()
@@ -417,6 +420,11 @@ def main():
     if not (arts or tgs or yts or pdf_rows):
         print("❌ 수집된 데이터가 전혀 없습니다 (모든 수집기 실패 가능).")
         sys.exit(1)
+    if notion_test:
+        import notion_archive
+        rows = notion_archive.build_rows(arts, tgs, yts, pdf_rows, pdf_body, pdf_links)
+        print(f"🗂️ Notion 시험 저장: {notion_archive.upload(rows, window, int(os.environ.get('NOTION_BUDGET_SEC', '1200')))}")
+        return
     if not upload:
         return
 
@@ -446,6 +454,15 @@ def main():
     if core_ok:
         last_run.parent.mkdir(parents=True, exist_ok=True)
         last_run.write_text(date_label)
+    # 7) Notion 저장 (엑셀과 병행 중 - 실패해도 드라이브 결과는 유지, 경고만 남김)
+    if os.environ.get("NOTION_API_KEY"):
+        try:
+            import notion_archive
+            rows = notion_archive.build_rows(arts, tgs, yts, pdf_rows, pdf_body, pdf_links)
+            print(f"🗂️ Notion: {notion_archive.upload(rows, window, int(os.environ.get('NOTION_BUDGET_SEC', '1200')))}")
+        except Exception as e:
+            print(f"::warning title=Notion 저장 실패::{type(e).__name__}: {str(e)[:500]}")
+            traceback.print_exc()
     if failed:
         print(f"\n❌ 업로드 실패 {len(failed)}건: {failed}")
         if not core_ok:   # 핵심 파일(후보목록·엑셀) 실패만 '실행 실패'. PDF 몇 개 실패는 해시를 기록하지 않아 다음 실행이 다시 올린다.

@@ -1,7 +1,7 @@
 name: Daily Invest Digest (통합)
 
 # 하나의 잡이 전부 수행: 사이트 45곳 + 네이버 뉴스 + 유튜브 22채널 + 텔레그램(대화/PDF) + 주가
-#  -> 엑셀/후보목록 생성 -> 구글 드라이브 업로드.  노션 업로드는 없음.
+#  -> 엑셀/후보목록 생성 -> 구글 드라이브 업로드 + Notion 아카이브 저장.
 # 수집 구간: 어제 00:00 ~ 오늘 00:00 KST (common.py). 이미 성공한 날짜는 다시 실행해도 자동으로 건너뜀(FORCE_RUN=1 로 강제).
 
 on:
@@ -27,6 +27,14 @@ on:
         description: '과거 재수집용 구간 종료 시각 (예: 2026-10-02 08:00, 비우면 자동)'
         required: false
         default: ''
+      notion_test:
+        description: 'Notion 저장만 시험 (1 = 예, 드라이브·상태 저장 없음)'
+        required: false
+        default: '0'
+      trash_sources:
+        description: "Notion 에서 휴지통으로 옮길 출처 ('|' 구분, 입력하면 수집은 하지 않음)"
+        required: false
+        default: ''
 
 concurrency:
   group: invest-digest
@@ -35,7 +43,7 @@ concurrency:
 jobs:
   run-pipeline:
     runs-on: ubuntu-latest
-    timeout-minutes: 70
+    timeout-minutes: 90
     permissions:
       contents: write   # state/ 및 processed_pdf_hashes.txt 커밋용
 
@@ -50,7 +58,21 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Notion 연결 확인 (시험 모드)
+        if: github.event.inputs.notion_test == '1'
+        env:
+          NOTION_API_KEY: ${{ secrets.NOTION_API_KEY }}
+        run: python notion_archive.py --check
+
+      - name: Notion 출처 삭제
+        if: github.event.inputs.trash_sources != ''
+        env:
+          NOTION_API_KEY: ${{ secrets.NOTION_API_KEY }}
+          TRASH_SOURCES: ${{ github.event.inputs.trash_sources }}
+        run: python notion_archive.py --trash-sources
+
       - name: Run pipeline
+        if: (github.event.inputs.trash_sources || '') == ''
         env:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
@@ -58,14 +80,17 @@ jobs:
           GAS_WEBHOOK_URL: ${{ secrets.GAS_WEBHOOK_URL }}
           GOOGLE_DRIVE_PARENT_FOLDER_ID: ${{ secrets.GOOGLE_DRIVE_PARENT_FOLDER_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          NOTION_API_KEY: ${{ secrets.NOTION_API_KEY }}
+          NOTION_TEST: ${{ github.event.inputs.notion_test }}
+          YOUTUBE_ON: '1'   # 제목·링크만 (영상 요약은 YOUTUBE_ANALYZE=1 일 때만)
           FORCE_RUN: ${{ github.event.inputs.force_run }}
           WINDOW_END: ${{ github.event.inputs.window_end }}
           # 자막 추출은 클라우드 IP가 차단되는 경우가 많아 기본 꺼짐. PC에서 `python main.py --youtube-only` 로 처리.
           ACTIONS_TRANSCRIPTS: '0'
-        run: GEMINI_BUDGET_SEC=120 timeout -s ABRT 3300 python -X faulthandler -u main.py
+        run: GEMINI_BUDGET_SEC=120 timeout -s ABRT 4800 python -X faulthandler -u main.py
 
       - name: Commit state (이미 처리한 항목/PDF 기록)
-        if: always()
+        if: always() && github.event.inputs.notion_test != '1' && (github.event.inputs.trash_sources || '') == ''
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
