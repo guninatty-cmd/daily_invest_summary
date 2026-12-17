@@ -6,6 +6,7 @@
 - PDF 파일은 올리지 않고 텔레그램 메시지 링크만 저장한다.
 - 점검:  python notion_archive.py --check   (읽기만 함)
 """
+import base64
 import os
 import re
 import sys
@@ -132,6 +133,25 @@ def _existing_keys(since: str) -> set:
     return {title_key("".join(t["plain_text"] for t in p["properties"]["제목"]["title"])) for p in pages}
 
 
+def _thumb_blocks(link: str) -> list[dict]:
+    """유튜브 썸네일: 노션 화면용 이미지 블록 + 모바일 화면(Topic Dashboard)용 data URI 코드 블록. 실패하면 빈 목록."""
+    m = re.search(r"(?:v=|youtu\.be/)([\w-]{11})", link or "")
+    if not m:
+        return []
+    url = f"https://i.ytimg.com/vi/{m[1]}/mqdefault.jpg"   # 320x180, 보통 10~20KB
+    try:
+        r = requests.get(url, timeout=10)
+        r.raise_for_status()
+    except requests.RequestException:
+        return []
+    data = "data:image/jpeg;base64," + base64.b64encode(r.content).decode()
+    if not r.content.startswith(b"\xff\xd8") or len(data) > CHUNK * 100:   # rich_text 배열은 최대 100개
+        return []
+    return [{"object": "block", "type": "image", "image": {"type": "external", "external": {"url": url}}},
+            {"object": "block", "type": "code", "code": {"language": "plain text", "rich_text": [
+                {"type": "text", "text": {"content": data[i:i + CHUNK]}} for i in range(0, len(data), CHUNK)]}}]
+
+
 def _payload(row: dict, collected: str) -> dict:
     props = {
         "제목": {"title": [{"text": {"content": row["제목"]}}]},
@@ -148,6 +168,10 @@ def _payload(row: dict, collected: str) -> dict:
         body["children"] = [{"object": "block", "type": "paragraph", "paragraph": {
             "rich_text": [{"type": "text", "text": {"content": text[i:i + CHUNK]}}]}}
             for i in range(0, len(text), CHUNK)]
+    if row["구분"] == "영상":
+        thumb = _thumb_blocks(row["링크"])
+        if thumb:
+            body["children"] = thumb + body.get("children", [])
     return body
 
 
