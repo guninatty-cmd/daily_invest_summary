@@ -87,7 +87,7 @@ def title_key(title: str, body: str = "") -> str:
 
 def _row(kind, title, source, link, body) -> dict:
     return {"구분": kind, "제목": clean_title(title)[:200] or "(제목 없음)", "출처": _option(source),
-            "링크": (link or "")[:2000], "본문": str(body or "")}
+            "링크": (link or "")[:2000], "본문": "" if body in (None, "없음") else str(body)}
 
 
 def build_rows(arts, tgs, yts, pdf_rows, pdf_body, pdf_links) -> list[dict]:
@@ -160,6 +160,8 @@ def _payload(row: dict, collected: str) -> dict:
     }
     if row["출처"]:
         props["출처"] = {"select": {"name": row["출처"]}}
+    if row.get("보도수"):
+        props["보도 수"] = {"number": row["보도수"]}
     if row["링크"].startswith("http"):
         props["링크"] = {"url": row["링크"]}
     text = row["본문"].strip()[:CHUNK * MAX_BLOCKS]
@@ -177,6 +179,10 @@ def _payload(row: dict, collected: str) -> dict:
 
 def upload(rows: list[dict], window, budget_sec: int = 1200) -> str:
     """rows 를 Notion 에 추가. 반환: 요약 문자열. 일부가 실패하면 RuntimeError."""
+    from news_filter import refine
+    total = len(rows)
+    rows, note = refine(rows)
+    print(f"🧹 {note}")
     started = time.monotonic()
     collected = f"{window[1]:%Y-%m-%d}"
     seen = _existing_keys(f"{window[1] - timedelta(days=7):%Y-%m-%d}")   # 최근 7일 + 오늘 것과 제목 비교
@@ -209,7 +215,7 @@ def upload(rows: list[dict], window, budget_sec: int = 1200) -> str:
 
     with ThreadPoolExecutor(max_workers=3) as ex:
         list(ex.map(one, todo))
-    summary = (f"대상 {len(rows)}건 / 중복 제외 {len(rows) - len(todo)}건 / 저장 {stats['저장']}건 / "
+    summary = (f"{note} / 전체 {total}건 중 대상 {len(rows)}건 / 중복 제외 {len(rows) - len(todo)}건 / 저장 {stats['저장']}건 / "
                f"실패 {stats['실패']}건 / 시간초과 {stats['시간초과']}건")
     if stats["실패"] or stats["시간초과"]:
         raise RuntimeError(summary + (f" | {errors}" if errors else ""))
@@ -239,7 +245,7 @@ def check() -> int:
         print(f"❌ {r.status_code}: {r.json().get('message')}")
         print("   401 = 토큰 오류 / 404 = DB 의 '연결'에 통합이 추가되지 않음")
         return 1
-    missing = {"제목", "구분", "출처", "링크", "수집일", "확인"} - set(r.json()["properties"])
+    missing = {"제목", "구분", "출처", "링크", "수집일", "확인", "보도 수"} - set(r.json()["properties"])
     if missing:
         print(f"❌ DB 에 없는 칸: {missing}")
         return 1
