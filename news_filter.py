@@ -142,7 +142,13 @@ def _keep_other(r: dict) -> bool:
     if kind == "텔레그램" and src == "한국경제":
         return False   # 한국경제 기사 링크 채널: 뉴스 수집(기사_리서치)과 겹치고 국내 종목이 대부분이라 노션 업로드에서 뺀다
     if kind == "PDF":
+        if _BOND_EM.search(title) or (_COMMOD.search(title) and not _GOLD.search(title)):
+            return False
         return bool(_US.search(title)) or not _PDF_DROP.search(title)
+    if kind == "영상":
+        if _NOISE.search(title) or _BOND_EM.search(title) or (_COMMOD.search(title) and not _GOLD.search(title)):
+            return False
+        return is_relevant(title)
     if kind in ("영상", "텔레그램") and _NOISE.search(title):
         return False
     if kind == "텔레그램" and _BOND_EM.search(title):
@@ -157,11 +163,20 @@ def refine(rows: list[dict]) -> tuple[list[dict], str]:
     news = [r for r in rows if r["구분"] == "뉴스"]
     others_all = [r for r in rows if r["구분"] != "뉴스"]
     others = [r for r in others_all if _keep_other(r)]
+    # PDF·영상: 같은 주제는 한 건만 남긴다 (제목이 비슷한 것끼리 묶어 대표 하나)
+    dup = 0
+    for kind in ("PDF", "영상"):
+        sub = [r for r in others if r["구분"] == kind]
+        if len(sub) > 1:
+            reps = [g[0] for g in cluster(sub, 0.2 if kind == "영상" else 0.35)]
+            dup += len(sub) - len(reps)
+            keep_ids = {id(r) for r in reps}
+            others = [r for r in others if r["구분"] != kind or id(r) in keep_ids]
     kept = [r for r in news if is_relevant(r["제목"])]
     reps = []
     for group in cluster(kept):
         reps.append({**group[0], "보도수": len({_outlet(r) for r in group})})
     reps.sort(key=lambda r: -r["보도수"])
     note = (f"뉴스 {len(news)}건 → 관심 밖 {len(news) - len(kept)}건 제외 → 비슷한 기사 묶어 {len(reps)}건"
-            f" / 텔레그램·PDF·영상 {len(others_all)}건 중 국내 위주 {len(others_all) - len(others)}건 제외")
+            f" / 텔레그램·PDF·영상 {len(others_all)}건 중 관심 밖·중복 {len(others_all) - len(others)}건 제외(같은 주제 {dup}건 포함)")
     return reps + others, note
