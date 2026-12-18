@@ -460,7 +460,7 @@ def main():
             import notion_archive
             rows = notion_archive.build_rows(arts, tgs, yts, pdf_rows, pdf_body, pdf_links)
             print(f"🗂️ Notion: {notion_archive.upload(rows, window, int(os.environ.get('NOTION_BUDGET_SEC', '1200')))}")
-            keep_days = int(os.environ.get("NOTION_RETAIN_DAYS", "7"))
+            keep_days = int(os.environ.get("NOTION_RETAIN_DAYS", "3"))
             if keep_days > 0:   # 0 이면 자동 정리 끔
                 print(f"🧹 Notion 정리: {notion_archive.purge_old(keep_days)}")
         except Exception as e:

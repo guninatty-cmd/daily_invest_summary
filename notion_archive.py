@@ -312,7 +312,7 @@ def trash_sources(sources: list[str]) -> int:
     return 1 if failed else 0
 
 
-def purge_old(days: int = 7, budget_sec: int = 600, today=None) -> str:
+def purge_old(days: int = 3, budget_sec: int = 600, today=None) -> str:
     """수집일이 days 일보다 오래됐고 '보관' 이 꺼져 있으며 '주제 연결' 이 비어 있는 행을 휴지통으로 옮긴다.
     (Notion 휴지통에서 30일 안에 복원 가능. 보관/주제 연결된 행은 건드리지 않는다.)"""
     from datetime import date
@@ -359,7 +359,7 @@ def check() -> int:
 
 if __name__ == "__main__":
     if "--purge" in sys.argv:
-        print(purge_old(int(os.environ.get("NOTION_RETAIN_DAYS", "7"))))
+        print(purge_old(int(os.environ.get("NOTION_RETAIN_DAYS", "3"))))
         sys.exit(0)
     if "--check" in sys.argv:
         sys.exit(check())
