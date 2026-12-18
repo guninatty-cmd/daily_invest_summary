@@ -140,7 +140,7 @@ def _keep_other(r: dict) -> bool:
         return not (_LABEL_DROP.search(title) or _BOND_EM.search(title) or _dom_label(title)
                     or (_COMMOD.search(title) and not _GOLD.search(title)))
     if kind == "텔레그램" and src == "한국경제":
-        return is_relevant(title)
+        return False   # 한국경제 기사 링크 채널: 뉴스 수집(기사_리서치)과 겹치고 국내 종목이 대부분이라 노션 업로드에서 뺀다
     if kind == "PDF":
         return bool(_US.search(title)) or not _PDF_DROP.search(title)
     if kind in ("영상", "텔레그램") and _NOISE.search(title):
