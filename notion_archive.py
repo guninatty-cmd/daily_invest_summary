@@ -167,9 +167,14 @@ def _body_blocks(text: str, md=None) -> list[dict]:
         if len(blocks) > 1:
             return blocks
     text = text.strip()[:CHUNK * MAX_BLOCKS]
-    return [{"object": "block", "type": "paragraph", "paragraph": {
-        "rich_text": [{"type": "text", "text": {"content": text[i:i + CHUNK]}}]}}
-        for i in range(0, len(text), CHUNK)]
+    # 줄바꿈이 있는 글(텔레그램 등)은 줄마다 문단으로 나눠 저장한다 (한 덩어리로 붙어 읽기 어려운 문제)
+    lines = [l.strip() for l in re.split(r"[\r\n]+", text) if l.strip()]
+    out = []
+    for l in lines:
+        for i in range(0, len(l), CHUNK):
+            out.append({"object": "block", "type": "paragraph", "paragraph": {
+                "rich_text": [{"type": "text", "text": {"content": l[i:i + CHUNK]}}]}})
+    return out[:95]
 
 
 def _backfill(page_id: str, text: str, md=None) -> str:

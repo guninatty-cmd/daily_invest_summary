@@ -105,16 +105,49 @@ _PDF_DROP = re.compile(r"국내|KOSPI|코스피|코스닥|KRX|마감\s?시황|Mo
                        r"화장품|미용|엔터|인터넷|게임|통신|지주|고용동향|기업경영분석|외국인|ELW|리츠|REIT|플랫폼산업|한미글로벌|한화|KB금융|HD현대|LS|자화전자|디앤디파마텍")
 
 
+# 채권·신흥국 위주 텔레그램 (미국 주식 투자와 거리가 먼 것). 국채금리·10년물 같은 거시 지표는 남긴다
+_BOND_EM = re.compile(r"채권|회사채|하이일드|크레딧|FICC|고정소득|신흥|이머징|\bEM\b|브라질|인도(?![가-힣]*[을를에서])|인도네시아|멕시코|터키|남아공|베트남|중남미|아르헨티나")
+
+
+# 소중한추억. 라벨 중 국내 개별종목·국내 업종·국내 시황·쇼핑 라벨
+_DOM_SECTOR = (r"자동차|건설|철강|조선|보험|은행|증권|인터넷|게임|통신|유틸리티|음식료|담배|엔터|화장품|미용|플랫폼|제약|바이오|지주|상사|"
+               r"스몰캡|방위산업|이차전지|IT중소형주|농자재|산업재|자본재|화학|전력기기|부품|전지|소프트웨어|디지털 트윈|방사성|전기전자\]|IBKS|NH투자|키움 모닝|"
+               r"비상장|ETP|기업경영분석|고용동향|국내|한국|대한민국|KOSPI|KRX|코스피|코스닥|마감 ?시황|쿠팡|핫딜|VAULT|웹사이트")
+_GLOBAL_CUE = re.compile(r"글로벌|해외|미국|\bUS\b|Global|GLOBAL|월가|매크로|FX|외환|원자재|유가|중국|CES|ESS|Tesla|반도체|AI|데이터센터|Nasdaq|S&P")
+_DOM_LABEL = re.compile(_DOM_SECTOR + r"|\b\d{6}\b")
+
+
+# 원자재(금 제외) 텔레그램
+_COMMOD = re.compile(r"원자재|비철금속|에너지 선물|국제유가|유가|원유|WTI|브렌트|천연가스|구리|니켈|알루미늄|철광석|곡물|농산물|원당|커피 선물|리튬 가격|은 (?:가격|시세)|백금|팔라듐")
+_GOLD = re.compile(r"금(?![가-힣])|골드|\bGold\b|\bGOLD\b|금값|금 ?(?:시세|가격)|XAU")
+
+
+def _dom_label(title: str) -> bool:
+    """국내 주식·업종 라벨이면 True. 글로벌 단서(미국·글로벌·반도체 등)가 있으면 국내 키워드가 있어도 남긴다."""
+    t = title.strip()
+    if _GLOBAL_CUE.search(t):
+        return bool(re.search(r"\b\d{6}\b|KOSPI|KRX|코스피|국내|한국 시장|한화 주간|마감 ?시황", t)) and not re.search(r"글로벌|해외|미국|US ", t)
+    if _DOM_LABEL.search(t):
+        return True
+    # 슬래시 없이 괄호 하나만 있는 종목명 라벨 (예: [LG이노텍], [금호석유화학])
+    return bool(re.fullmatch(r"\[[^\]/]+\]", t))
+
+
 def _keep_other(r: dict) -> bool:
     """뉴스 외 구분의 국내 위주 항목을 거른다. True 면 남긴다."""
     kind, src, title = r["구분"], r.get("출처", ""), r["제목"]
     if kind == "텔레그램" and src == "소중한추억.":
-        return not _LABEL_DROP.search(title)
+        return not (_LABEL_DROP.search(title) or _BOND_EM.search(title) or _dom_label(title)
+                    or (_COMMOD.search(title) and not _GOLD.search(title)))
     if kind == "텔레그램" and src == "한국경제":
         return is_relevant(title)
     if kind == "PDF":
         return bool(_US.search(title)) or not _PDF_DROP.search(title)
     if kind in ("영상", "텔레그램") and _NOISE.search(title):
+        return False
+    if kind == "텔레그램" and _BOND_EM.search(title):
+        return False
+    if kind == "텔레그램" and _COMMOD.search(title) and not _GOLD.search(title):
         return False
     return True
 
