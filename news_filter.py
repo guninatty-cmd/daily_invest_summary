@@ -73,7 +73,7 @@ def _outlet(row: dict) -> str:
     return u.netloc.replace("www.", "") or row.get("출처", "")
 
 
-THRESHOLD = 0.30
+THRESHOLD = 0.20   # 0.30→0.20: 같은 사건을 다르게 쓴 제목도 한 묶음으로 (오늘 데이터 기준 227→약 190묶음)
 
 
 def cluster(rows: list[dict], threshold: float = THRESHOLD) -> list[list[dict]]:
