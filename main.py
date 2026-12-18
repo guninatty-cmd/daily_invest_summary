@@ -320,7 +320,7 @@ def main():
         traceback.print_exc()
     arts = []
     for n, it in enumerate(items, 1):
-        arts.append({"ID": f"A{n}", **{k: it.get(k, "") for k in ("후보", "점수", "분류힌트", "출처", "제목", "링크", "제외사유", "본문", "본문출처")},
+        arts.append({"ID": f"A{n}", **{k: it.get(k, "") for k in ("후보", "점수", "분류힌트", "출처", "제목", "링크", "제외사유", "본문", "본문출처", "본문MD")},
                      "구분": kind_of(it.get("출처", "")), "게시일": fmt_date(it.get("게시일")), "_lk": it.get("_lk", "")})
 
     # 2) 유튜브 (제목/링크 + 선택적 자막)

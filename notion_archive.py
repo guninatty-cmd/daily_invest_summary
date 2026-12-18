@@ -85,15 +85,16 @@ def title_key(title: str, body: str = "") -> str:
     return key
 
 
-def _row(kind, title, source, link, body) -> dict:
+def _row(kind, title, source, link, body, md=None) -> dict:
     return {"구분": kind, "제목": clean_title(title)[:200] or "(제목 없음)", "출처": _option(source),
-            "링크": (link or "")[:2000], "본문": "" if body in (None, "없음") else str(body)}
+            "링크": (link or "")[:2000], "본문": "" if body in (None, "없음") else str(body),
+            "본문MD": md if isinstance(md, list) and md else None}
 
 
 def build_rows(arts, tgs, yts, pdf_rows, pdf_body, pdf_links) -> list[dict]:
     """중복이 겹치면 앞의 것이 남으므로 뉴스·리서치 → PDF → 영상 → 텔레그램 순."""
     rows = [_row("뉴스" if a.get("구분") == "뉴스·미디어" else "리서치", a["제목"], a.get("출처"),
-                 a.get("링크"), a.get("본문")) for a in arts]
+                 a.get("링크"), a.get("본문"), a.get("본문MD")) for a in arts]
     full = {}
     for b in pdf_body:
         full[b["파일명"]] = full.get(b["파일명"], "") + b["본문"]
@@ -139,21 +140,46 @@ def _existing_pages(since: str) -> dict:
     return {title_key("".join(t["plain_text"] for t in p["properties"]["제목"]["title"])): p["id"] for p in pages}
 
 
-def _body_blocks(text: str) -> list[dict]:
+def _rt(t: str) -> list[dict]:
+    return [{"type": "text", "text": {"content": t[i:i + CHUNK]}} for i in range(0, max(len(t), 1), CHUNK)][:100]
+
+
+def _body_blocks(text: str, md=None) -> list[dict]:
+    """본문 블록. md(원문 구조)가 있으면 소제목·문단·인용·목록으로, 없으면 글자 수대로 잘라 문단으로 저장한다.
+    구조 본문은 맨 앞에 구분선(divider)을 둔다 — Topic Dashboard 가 이 표시로 구조 본문을 알아본다."""
+    if md:
+        blocks, total = [{"object": "block", "type": "divider", "divider": {}}], 0
+        for kind, t in md:
+            t = str(t).strip()
+            if not t:
+                continue
+            total += len(t)
+            if total > CHUNK * MAX_BLOCKS or len(blocks) >= 95:
+                break
+            if kind == "h":
+                blocks.append({"object": "block", "type": "heading_3", "heading_3": {"rich_text": _rt(t[:200])}})
+            elif kind == "q":
+                blocks.append({"object": "block", "type": "quote", "quote": {"rich_text": _rt(t)}})
+            elif kind == "li":
+                blocks.append({"object": "block", "type": "bulleted_list_item", "bulleted_list_item": {"rich_text": _rt(t)}})
+            else:
+                blocks.append({"object": "block", "type": "paragraph", "paragraph": {"rich_text": _rt(t)}})
+        if len(blocks) > 1:
+            return blocks
     text = text.strip()[:CHUNK * MAX_BLOCKS]
     return [{"object": "block", "type": "paragraph", "paragraph": {
         "rich_text": [{"type": "text", "text": {"content": text[i:i + CHUNK]}}]}}
         for i in range(0, len(text), CHUNK)]
 
 
-def _backfill(page_id: str, text: str) -> str:
+def _backfill(page_id: str, text: str, md=None) -> str:
     """기존 페이지에 본문이 비어 있고 이번 수집에서 본문을 얻었으면 채운다. 반환: 'filled'/'has'/'error'"""
     r = _request("GET", f"/blocks/{page_id}/children?page_size=1")
     if not r.ok:
         return "error"
     if r.json().get("results"):
         return "has"
-    blocks = _body_blocks(text)
+    blocks = _body_blocks(text, md)
     if not blocks:
         return "has"
     r = _request("PATCH", f"/blocks/{page_id}/children", {"children": blocks})
@@ -191,12 +217,10 @@ def _payload(row: dict, collected: str) -> dict:
         props["보도 수"] = {"number": row["보도수"]}
     if row["링크"].startswith("http"):
         props["링크"] = {"url": row["링크"]}
-    text = row["본문"].strip()[:CHUNK * MAX_BLOCKS]
+    text = row["본문"].strip()
     body = {"parent": {"type": "data_source_id", "data_source_id": _ds_id()}, "properties": props}
     if text:
-        body["children"] = [{"object": "block", "type": "paragraph", "paragraph": {
-            "rich_text": [{"type": "text", "text": {"content": text[i:i + CHUNK]}}]}}
-            for i in range(0, len(text), CHUNK)]
+        body["children"] = _body_blocks(text, row.get("본문MD") if row["구분"] == "뉴스" else None)
     if row["구분"] == "영상":
         thumb = _thumb_blocks(row["링크"])
         if thumb:
@@ -220,7 +244,7 @@ def upload(rows: list[dict], window, budget_sec: int = 1200) -> str:
         if k in seen:
             # 먼저 올라간 기사가 본문 없이 저장된 경우를 위해, 이번에 본문을 얻었으면 보충 대상으로 둔다
             if k in known and row["구분"] == "뉴스" and len(row["본문"].strip()) >= 150:
-                fill.append((known.pop(k), row["본문"]))
+                fill.append((known.pop(k), row["본문"], row.get("본문MD")))
             continue
         seen.add(k)
         todo.append(row)

@@ -24,8 +24,61 @@ MIN_BODY = 150
 BODY_SELECTORS = ["[itemprop=articleBody]", "#dic_area", "#newsct_article", "#articleBody", "#article-view-content-div",
                   "#articletxt", "#article_txt", "#newsEndContents", ".article_body", ".article-body", ".articleBody",
                   ".news_cnt_detail_wrap", ".view_cont", ".art_txt", "#content article", "article"]
-JUNK_SEL = "script,style,noscript,nav,footer,aside,header,form,iframe,figure,.ad,.advertisement,.reporter_area,.byline,.copyright,.btn_area"
+JUNK_SEL = ("script,style,noscript,nav,footer,aside,header,form,iframe,figure,figcaption,img,.ad,.advertisement,.reporter_area,.byline,.copyright,.btn_area,"
+            ".caption,.img_desc,.photo_desc,.image_caption,.article_photo,.thumb_caption,.photo_caption,em.img_desc,.end_photo_org")
 JUNK_LINE = re.compile(r"(무단\s*전재|재배포\s*금지|Copyright|ⓒ|구독하기|기자\s*구독|관련기사|저작권자|\S+@\S+\.\S+)")
+
+
+# 사진 캡션·이미지 설명 줄(본문 글로 섞여 들어오는 것)
+CAP_LINE = re.compile(r"^[\[\(<【]?\s*(사진|이미지|그래픽|자료|도표|표)\s*[=:]|^(사진|이미지)\s*(제공|출처)|^(이미지|사진)\s*(확대|보기)|^기사\s*이미지$|^닫기$")
+
+
+class Body(str):
+    """본문 텍스트. .blocks = [["h"|"p"|"q"|"li", 글], ...] (원문 구조; 못 얻으면 None)"""
+    blocks = None
+
+
+def _txt(el) -> str:
+    return re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
+
+
+def _blocks_from(node) -> list:
+    out = []
+    for el in node.find_all(["p", "h1", "h2", "h3", "h4", "h5", "blockquote", "li"]):
+        if el.name != "blockquote" and el.find_parent("blockquote"):
+            continue
+        if el.name == "p" and el.find_parent("li"):
+            continue
+        t = _txt(el)
+        if len(t) < 2 or JUNK_LINE.search(t) or CAP_LINE.search(t):
+            continue
+        if el.name[0] == "h":
+            kind = "h"
+        elif el.name == "blockquote":
+            kind = "q"
+        elif el.name == "li":
+            kind = "li"
+        else:
+            strong = el.find(["strong", "b"])
+            bold = bool(strong) and re.sub(r"\s+", "", _txt(strong)) == re.sub(r"\s+", "", t)
+            kind = "h" if (bold or re.match(r"^[■◆▶●▲◇]", t)) and len(t) <= 60 and not t.endswith(".") else "p"
+        if kind == "h" and len(t) > 80:
+            kind = "p"
+        out.append([kind, t])
+    return out
+
+
+def _lines_blocks(text: str) -> list:
+    return [["p", l] for l in (re.sub(r"\s+", " ", x).strip() for x in re.split(r"[\r\n]+", text))
+            if len(l) >= 2 and not JUNK_LINE.search(l) and not CAP_LINE.search(l)]
+
+
+def _make(text: str, blocks) -> "Body":
+    b = Body(text)
+    # 구조를 제대로 얻었을 때만 쓴다 (본문 글자의 60% 이상을 블록이 담아야 함)
+    if blocks and sum(len(t) for _, t in blocks) >= 0.6 * len(text):
+        b.blocks = blocks
+    return b
 
 
 def is_naver(url: str) -> bool:
@@ -49,15 +102,15 @@ def extract_body(html: str) -> str:
         if node:
             t = _clean(node.get_text("\n"))
             if len(t) >= MIN_BODY:
-                return t[:BODY_MAX]
+                return _make(t[:BODY_MAX], _blocks_from(node))
     if len(jsonld) >= MIN_BODY:
-        return jsonld[:BODY_MAX]
+        return _make(jsonld[:BODY_MAX], None)
     t = _densest_block(soup)
     if len(t) >= MIN_BODY:
-        return t[:BODY_MAX]
+        return _make(t[:BODY_MAX], None)
     paras = [p.get_text(" ", strip=True) for p in soup.find_all("p")]
     t = _clean("\n".join(p for p in paras if len(p) >= 30))
-    return t[:BODY_MAX] if len(t) >= MIN_BODY else ""
+    return _make(t[:BODY_MAX], [["p", p] for p in paras if len(p) >= 30 and not CAP_LINE.search(p)]) if len(t) >= MIN_BODY else Body("")
 
 
 def _from_jsonld(soup) -> str:
@@ -142,7 +195,7 @@ def _fetch_via_requests(it: dict):
     if not is_naver(url):
         body, _ = _fetch_direct(url)
         if body:
-            it["본문"], it["본문출처"] = body, "원문"
+            it["본문"], it["본문출처"], it["본문MD"] = body, "원문", getattr(body, "blocks", None)
         return
     try:
         html = _get(url, timeout=6)
@@ -155,7 +208,7 @@ def _fetch_via_requests(it: dict):
         it["링크"] = origin
         body, _ = _fetch_direct(origin)
         if body:
-            it["본문"], it["본문출처"] = body, "원문"
+            it["본문"], it["본문출처"], it["본문MD"] = body, "원문", getattr(body, "blocks", None)
             return
     nb = extract_body(html)
     if nb:
@@ -183,7 +236,7 @@ def _fetch_via_selenium(items: list, budget_sec: int):
                     it["링크"] = origin
                     body, _ = _fetch_direct(origin)
                     if body:
-                        it["본문"], it["본문출처"] = body, "원문"
+                        it["본문"], it["본문출처"], it["본문MD"] = body, "원문", getattr(body, "blocks", None)
                         continue
                 nb = extract_body(html)
                 if nb and not it.get("_naver_body"):
@@ -208,7 +261,7 @@ def attach_article_bodies(items: list, workers=12, selenium_budget_sec=600) -> d
         if it.get("본문"):
             stat["원문"] += 1
         elif it.get("_naver_body"):
-            it["본문"], it["본문출처"] = it["_naver_body"], "네이버"
+            it["본문"], it["본문출처"], it["본문MD"] = it["_naver_body"], "네이버", getattr(it["_naver_body"], "blocks", None)
             stat["네이버"] += 1
         else:
             it["본문"], it["본문출처"] = "", "없음"
