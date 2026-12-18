@@ -9,6 +9,7 @@
 결과: it["본문"] (최대 BODY_MAX자), it["본문출처"] ('원문'/'네이버'/'없음'), 원문 링크를 찾으면 it["링크"] 도 직링크로 교체.
 수집 실패는 조용히 '없음'으로 넘어가며 파이프라인을 멈추지 않는다.
 """
+import json
 import re
 import time
 import concurrent.futures
@@ -40,6 +41,7 @@ def _clean(text: str) -> str:
 def extract_body(html: str) -> str:
     """HTML -> 본문 텍스트. 기사 본문 셀렉터를 우선, 없으면 긴 <p> 들을 이어 붙인다."""
     soup = BeautifulSoup(html, "html.parser")
+    jsonld = _from_jsonld(soup)   # script 를 지우기 전에 읽는다
     for tag in soup.select(JUNK_SEL):
         tag.decompose()
     for sel in BODY_SELECTORS:
@@ -48,13 +50,71 @@ def extract_body(html: str) -> str:
             t = _clean(node.get_text("\n"))
             if len(t) >= MIN_BODY:
                 return t[:BODY_MAX]
+    if len(jsonld) >= MIN_BODY:
+        return jsonld[:BODY_MAX]
+    t = _densest_block(soup)
+    if len(t) >= MIN_BODY:
+        return t[:BODY_MAX]
     paras = [p.get_text(" ", strip=True) for p in soup.find_all("p")]
     t = _clean("\n".join(p for p in paras if len(p) >= 30))
     return t[:BODY_MAX] if len(t) >= MIN_BODY else ""
 
 
+def _from_jsonld(soup) -> str:
+    """<script type=application/ld+json> 의 articleBody (일부 언론사는 본문 셀렉터가 달라도 여기에 전문이 있다)"""
+    for tag in soup.find_all("script", type="application/ld+json"):
+        try:
+            data = json.loads(tag.string or tag.get_text() or "")
+        except Exception:
+            continue
+        stack = data if isinstance(data, list) else [data]
+        while stack:
+            d = stack.pop()
+            if isinstance(d, dict):
+                body = d.get("articleBody")
+                if isinstance(body, str) and len(body) >= MIN_BODY:
+                    return _clean(body)
+                stack.extend(v for v in d.values() if isinstance(v, (dict, list)))
+            elif isinstance(d, list):
+                stack.extend(d)
+    return ""
+
+
+def _densest_block(soup) -> str:
+    """클래스 이름을 몰라도, <p>(또는 <br> 줄) 텍스트가 가장 많이 모인 컨테이너를 본문으로 본다."""
+    best, best_len = None, 0
+    for node in soup.find_all(["div", "section", "article", "main"]):
+        paras = [p.get_text(" ", strip=True) for p in node.find_all("p", recursive=False)]
+        n = sum(len(p) for p in paras if len(p) >= 20)
+        if n > best_len:
+            best, best_len = node, n
+    if best is not None and best_len >= MIN_BODY:
+        return _clean("\n".join(p.get_text(" ", strip=True) for p in best.find_all("p", recursive=False)))
+    # <p> 없이 <br> 로만 줄을 나누는 사이트: 직계 텍스트가 가장 긴 컨테이너
+    best, best_len = None, 0
+    for node in soup.find_all(["div", "section", "article"]):
+        n = sum(len(str(c).strip()) for c in node.children if isinstance(c, str))
+        if n > best_len:
+            best, best_len = node, n
+    if best is not None and best_len >= 400:
+        return _clean("\n".join(str(c).strip() for c in best.children if isinstance(c, str)))
+    return ""
+
+
+MOBILE_UA = "Mozilla/5.0 (Linux; Android 14; SM-S921N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
+
+
+def _clean_url(url: str) -> str:
+    """?ref=naver 같은 유입 표시는 떼고 요청한다 (일부 언론사가 이 경우 축약 페이지를 준다)."""
+    return re.sub(r"[?&]ref=naver\b", "", url).rstrip("?&")
+
+
 def _get(url: str, timeout=8):
+    url = _clean_url(url)
     r = requests.get(url, headers=HEADERS, timeout=timeout)
+    if r.status_code in (403, 406, 429, 503) or (r.status_code == 200 and len(r.text) < 3000):
+        # 차단·축약으로 보이면 모바일 UA + 검색 유입 Referer 로 한 번 더
+        r = requests.get(url, headers={**HEADERS, "User-Agent": MOBILE_UA, "Referer": "https://www.google.com/"}, timeout=timeout)
     if r.status_code != 200:
         return ""
     if not r.encoding or r.encoding.lower() in ("iso-8859-1", "ascii"):

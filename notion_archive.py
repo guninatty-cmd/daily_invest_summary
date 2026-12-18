@@ -133,6 +133,33 @@ def _existing_keys(since: str) -> set:
     return {title_key("".join(t["plain_text"] for t in p["properties"]["제목"]["title"])) for p in pages}
 
 
+def _existing_pages(since: str) -> dict:
+    """최근 페이지: 제목 키 -> 페이지 id (본문 보충에 쓴다)"""
+    pages = _query_pages({"property": "수집일", "date": {"on_or_after": since}})
+    return {title_key("".join(t["plain_text"] for t in p["properties"]["제목"]["title"])): p["id"] for p in pages}
+
+
+def _body_blocks(text: str) -> list[dict]:
+    text = text.strip()[:CHUNK * MAX_BLOCKS]
+    return [{"object": "block", "type": "paragraph", "paragraph": {
+        "rich_text": [{"type": "text", "text": {"content": text[i:i + CHUNK]}}]}}
+        for i in range(0, len(text), CHUNK)]
+
+
+def _backfill(page_id: str, text: str) -> str:
+    """기존 페이지에 본문이 비어 있고 이번 수집에서 본문을 얻었으면 채운다. 반환: 'filled'/'has'/'error'"""
+    r = _request("GET", f"/blocks/{page_id}/children?page_size=1")
+    if not r.ok:
+        return "error"
+    if r.json().get("results"):
+        return "has"
+    blocks = _body_blocks(text)
+    if not blocks:
+        return "has"
+    r = _request("PATCH", f"/blocks/{page_id}/children", {"children": blocks})
+    return "filled" if r.ok else "error"
+
+
 def _thumb_blocks(link: str) -> list[dict]:
     """유튜브 썸네일: 노션 화면용 이미지 블록 + 모바일 화면(Topic Dashboard)용 data URI 코드 블록. 실패하면 빈 목록."""
     m = re.search(r"(?:v=|youtu\.be/)([\w-]{11})", link or "")
@@ -185,11 +212,15 @@ def upload(rows: list[dict], window, budget_sec: int = 1200) -> str:
     print(f"🧹 {note}")
     started = time.monotonic()
     collected = f"{window[1]:%Y-%m-%d}"
-    seen = _existing_keys(f"{window[1] - timedelta(days=7):%Y-%m-%d}")   # 최근 7일 + 오늘 것과 제목 비교
-    todo = []
+    known = _existing_pages(f"{window[1] - timedelta(days=7):%Y-%m-%d}")   # 최근 7일 + 오늘 것과 제목 비교
+    seen = set(known)
+    todo, fill = [], []
     for row in rows:
         k = title_key(row["제목"], row["본문"])
         if k in seen:
+            # 먼저 올라간 기사가 본문 없이 저장된 경우를 위해, 이번에 본문을 얻었으면 보충 대상으로 둔다
+            if k in known and row["구분"] == "뉴스" and len(row["본문"].strip()) >= 150:
+                fill.append((known.pop(k), row["본문"]))
             continue
         seen.add(k)
         todo.append(row)
@@ -215,6 +246,22 @@ def upload(rows: list[dict], window, budget_sec: int = 1200) -> str:
 
     with ThreadPoolExecutor(max_workers=3) as ex:
         list(ex.map(one, todo))
+    filled = {"filled": 0, "has": 0, "error": 0}
+
+    def refill(item):
+        if time.monotonic() - started > budget_sec:
+            return
+        try:
+            res = _backfill(*item)
+        except Exception:
+            res = "error"
+        with _lock:
+            filled[res] += 1
+
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        list(ex.map(refill, fill))
+    if fill:
+        print(f"🩹 본문 보충: 비어 있던 {filled['filled']}건 채움 / 이미 있음 {filled['has']}건 / 실패 {filled['error']}건")
     summary = (f"{note} / 전체 {total}건 중 대상 {len(rows)}건 / 중복 제외 {len(rows) - len(todo)}건 / 저장 {stats['저장']}건 / "
                f"실패 {stats['실패']}건 / 시간초과 {stats['시간초과']}건")
     if stats["실패"] or stats["시간초과"]:
