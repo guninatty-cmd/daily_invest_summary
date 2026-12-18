@@ -10,9 +10,17 @@ from urllib.parse import urlsplit
 
 # 순서대로 판정한다: 항상 제외 → 미국 단서 → 내 관심(부동산·세금) → 국내·정치 제외 → 글로벌·산업 → 나머지 제외
 _ALWAYS_DROP = re.compile(r"^\s*(사설|기고|포토|인사|부고|게시판|알림)\b|\[(사설|기고|포토|인사|부고)\]|취재수첩|테헤란로|골프|KLPGA|LPGA|프로야구|K리그|올림픽|불륜|지지율")
+# 2026-12 추가: 국내 정책·행사·지역·연예/스포츠·분양 광고 등 관심 밖 패턴 (미국 단서가 있어도 제외)
+_NOISE = re.compile(r"지방\s?이전|공론화|시민참여단|신규 원전|원전 (?:건설|확대|추가|공론)|수능|입시|교육감|"
+                    r"\d[\d,]*\s?(?:가구|세대).{0,12}(?:분양|공급)|내달 분양|분양 (?:공고|예정)|모델하우스|"
+                    r"수상|시상|협약|MOU|개최|발대식|출범식|포럼|세미나|캠페인|워크숍|결과발표회|박람회|엑스포|"
+                    r"바둑|축구|농구|배구|프로농구|KBO|셰플러|연예|배우 |아나운서|맛집|레시피|여행지|"
+                    r"청년.{0,6}(?:지원|아카데미)|K뉴딜|오세훈|지자체|시의회|도의회|구청|군수|시장 후보|"
+                    r"로또|당첨금|췌장암|암 신호|건강검진|"
+                    r"(?:아파트|오피스텔).{0,8}\d[\d,]*\s?(?:가구|세대)|노조|파업|경기도|서울시|부산시|대구시|충북|충남|전북|경남|경북|국가계획")
 _US = re.compile(r"美|미국|뉴욕|월가|나스닥|다우|S&P|필라델피아|연준|FOMC|파월|베선트|러트닉|트럼프|국채|달러|"
                  r"엔비디아|애플|마이크론|테슬라|구글|알파벳|아마존|메타\b|마이크로소프트|MS\b|오픈AI|앤트로픽|팔란티어|브로드컴|AMD|인텔|오라클|퀄컴|넷플릭스|스페이스X|TSMC|버핏|버리|젠슨 황|CES")
-_MINE = re.compile(r"청약|분양|아파트|검단|집값|전세|월세|주담대|주택담보|특례대출|디딤돌|버팀목|재건축|재개발|부동산|주택|양도세|취득세|종부세|재산세|보유세|상속|증여|"
+_MINE = re.compile(r"예금금리|대출금리|연체율|청약|분양|아파트|검단|집값|전세|월세|주담대|주택담보|특례대출|디딤돌|버팀목|재건축|재개발|부동산|주택|양도세|취득세|종부세|재산세|보유세|상속|증여|"
                    r"세액공제|소득공제|연말정산|ISA|연금저축|퇴직연금|육아휴직|육아|출산|신생아|기준금리|한은|한국은행")
 _DOMESTIC = re.compile(r"코스피|코스닥|韓|한국|국내|국산|토종|삼전|닉스|삼성|SK|LG|현대|기아|롯데|한화|포스코|네이버|카카오|두산|HD|GS|CJ|LS|KT|"
                        r"증권|자산운용|운용사|은행|금융지주|금융그룹|신한|우리금융|하나금융|KB|농협|보험|카드사|저축은행|새마을금고|금감원|금융위|공정위|개미|동학")
@@ -22,7 +30,7 @@ _GLOBAL = re.compile(r"반도체|D램|HBM|낸드|파운드리|AI|인공지능|�
 
 
 def is_relevant(title: str) -> bool:
-    if _ALWAYS_DROP.search(title):
+    if _ALWAYS_DROP.search(title) or _NOISE.search(title):
         return False
     if _US.search(title) or _MINE.search(title):
         return True
@@ -89,14 +97,37 @@ def cluster(rows: list[dict], threshold: float = THRESHOLD) -> list[list[dict]]:
     return [[rows[i] for i in g] for g in groups]
 
 
+# 텔레그램 '소중한추억.' 채널의 라벨형 제목(예: '은행 / 산업분석')은 이 라벨만 남긴다 (국내 업종·종목 라벨 제외)
+_LABEL_KEEP = re.compile(r"국제유가|채권|인도|글로벌|CES|^경제 /|반도체 / 시황")
+# 국내 증권사 PDF 중 국내 업종·시황·종목 리포트 (제목에 미국 단서가 있으면 남긴다)
+_PDF_DROP = re.compile(r"국내|KOSPI|코스피|코스닥|KRX|마감\s?시황|Morning|모닝|Daily|데일리|일일 리포트|보험|은행|여전채|국고|건설|철강|조선|자동차|담배|음식료|"
+                       r"화장품|미용|엔터|인터넷|게임|통신|지주|고용동향|기업경영분석|외국인|ELW|리츠|REIT|플랫폼산업|한미글로벌|한화|KB금융|HD현대|LS|자화전자|디앤디파마텍")
+
+
+def _keep_other(r: dict) -> bool:
+    """뉴스 외 구분의 국내 위주 항목을 거른다. True 면 남긴다."""
+    kind, src, title = r["구분"], r.get("출처", ""), r["제목"]
+    if kind == "텔레그램" and src == "소중한추억.":
+        return bool(_LABEL_KEEP.search(title))
+    if kind == "텔레그램" and src == "한국경제":
+        return is_relevant(title)
+    if kind == "PDF":
+        return bool(_US.search(title)) or not _PDF_DROP.search(title)
+    if kind in ("영상", "텔레그램") and _NOISE.search(title):
+        return False
+    return True
+
+
 def refine(rows: list[dict]) -> tuple[list[dict], str]:
     """뉴스 행만 거르고 묶는다. 대표 행에 '보도수'(언론사 수)를 붙이고, 보도가 많은 순으로 앞에 둔다."""
     news = [r for r in rows if r["구분"] == "뉴스"]
-    others = [r for r in rows if r["구분"] != "뉴스"]
+    others_all = [r for r in rows if r["구분"] != "뉴스"]
+    others = [r for r in others_all if _keep_other(r)]
     kept = [r for r in news if is_relevant(r["제목"])]
     reps = []
     for group in cluster(kept):
         reps.append({**group[0], "보도수": len({_outlet(r) for r in group})})
     reps.sort(key=lambda r: -r["보도수"])
-    note = f"뉴스 {len(news)}건 → 관심 밖 {len(news) - len(kept)}건 제외 → 비슷한 기사 묶어 {len(reps)}건"
+    note = (f"뉴스 {len(news)}건 → 관심 밖 {len(news) - len(kept)}건 제외 → 비슷한 기사 묶어 {len(reps)}건"
+            f" / 텔레그램·PDF·영상 {len(others_all)}건 중 국내 위주 {len(others_all) - len(others)}건 제외")
     return reps + others, note
