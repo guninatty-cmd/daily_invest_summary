@@ -463,9 +463,8 @@ def main():
             try:   # 요약 대상: 방금 노션에 만든 뉴스의 제목·본문 앞부분을 한 파일로 드라이브에 올린다 (Claude 예약 작업이 읽어 요약)
                 if notion_archive.CREATED:
                     import json
-                    from datetime import datetime
                     from drive_upload import upload_to_drive_via_gas
-                    sp = os.path.join(DOWNLOAD_DIR, f"{date_label}_요약대상_{datetime.now():%H%M}.txt")
+                    sp = os.path.join(DOWNLOAD_DIR, f"{date_label}_요약대상_{datetime.datetime.now(KST):%H%M}.txt")
                     with open(sp, "w", encoding="utf-8") as f:
                         json.dump({"date": date_label, "items": notion_archive.CREATED}, f, ensure_ascii=False)
                     print(f"📝 요약 대상 {len(notion_archive.CREATED)}건 -> {os.path.basename(sp)}")
