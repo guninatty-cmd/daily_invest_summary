@@ -237,6 +237,9 @@ def _payload(row: dict, collected: str) -> dict:
     return body
 
 
+CREATED: list[dict] = []   # 이번 실행에서 새로 만든 뉴스 행 (요약 대상 파일용)
+
+
 def upload(rows: list[dict], window, budget_sec: int = 1200) -> str:
     """rows 를 Notion 에 추가. 반환: 요약 문자열. 일부가 실패하면 RuntimeError."""
     from news_filter import refine
@@ -270,6 +273,10 @@ def upload(rows: list[dict], window, budget_sec: int = 1200) -> str:
         try:
             r = _request("POST", "/pages", _payload(row, collected))
             err = "" if r.ok else f"{r.status_code} {r.json().get('message', '')[:200]}"
+            if r.ok and row["구분"] in ("뉴스", "리서치") and len(row["본문"].strip()) >= 200:
+                with _lock:
+                    CREATED.append({"id": r.json()["id"], "제목": row["제목"], "출처": row["출처"], "보도수": row.get("보도수") or 1,
+                                    "함께": [f"{k} {s}" for k, s in row.get("함께", [])], "본문": re.sub(r"\s+", " ", row["본문"]).strip()[:1500]})
         except Exception as e:
             err = f"{type(e).__name__}: {e}"[:200]
         with _lock:
