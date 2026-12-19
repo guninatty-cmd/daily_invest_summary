@@ -11,6 +11,7 @@
 """
 import json
 import re
+from urllib.parse import urlsplit
 import time
 import concurrent.futures
 
@@ -162,14 +163,27 @@ def _clean_url(url: str) -> str:
     return re.sub(r"[?&]ref=naver\b", "", url).rstrip("?&")
 
 
+_tl = __import__("threading").local()   # 스레드별 마지막 실패 사유 (진단 집계용)
+
+
 def _get(url: str, timeout=8):
     url = _clean_url(url)
-    r = requests.get(url, headers=HEADERS, timeout=timeout)
-    if r.status_code in (403, 406, 429, 503) or (r.status_code == 200 and len(r.text) < 3000):
-        # 차단·축약으로 보이면 모바일 UA + 검색 유입 Referer 로 한 번 더
-        r = requests.get(url, headers={**HEADERS, "User-Agent": MOBILE_UA, "Referer": "https://www.google.com/"}, timeout=timeout)
+    _tl.why = ""
+    try:
+        r = requests.get(url, headers=HEADERS, timeout=timeout)
+        if r.status_code in (403, 406, 429, 503) or (r.status_code == 200 and len(r.text) < 3000):
+            # 차단·축약으로 보이면 모바일 UA + 검색 유입 Referer 로 한 번 더
+            if r.status_code == 429:
+                time.sleep(2)
+            r = requests.get(url, headers={**HEADERS, "User-Agent": MOBILE_UA, "Referer": "https://www.google.com/"}, timeout=timeout)
+    except Exception as e:
+        _tl.why = f"접속오류:{type(e).__name__}"
+        raise
     if r.status_code != 200:
+        _tl.why = f"HTTP {r.status_code}"
         return ""
+    if len(r.text) < 3000:
+        _tl.why = "응답 너무 짧음"
     if not r.encoding or r.encoding.lower() in ("iso-8859-1", "ascii"):
         r.encoding = r.apparent_encoding
     return r.text
@@ -196,12 +210,20 @@ def _fetch_via_requests(it: dict):
         body, _ = _fetch_direct(url)
         if body:
             it["본문"], it["본문출처"], it["본문MD"] = body, "원문", getattr(body, "blocks", None)
+        else:
+            it["_why"] = getattr(_tl, "why", "") or "본문 추출 실패(선택자 불일치)"
         return
     try:
         html = _get(url, timeout=6)
+        if not html:   # 막히면 모바일 주소로 한 번 더 (n.news.naver.com/mnews/article/OID/AID -> m.news.naver.com/article/OID/AID)
+            m = re.search(r"/article/(?:newspaper/)?(\d{3})/(\d+)", url)
+            if m:
+                html = _get(f"https://m.news.naver.com/article/{m[1]}/{m[2]}", timeout=6)
     except Exception:
+        it["_why"] = getattr(_tl, "why", "") or "예외"
         return
     if not html:
+        it["_why"] = "네이버 " + (getattr(_tl, "why", "") or "빈 응답")
         return
     origin = _origin_from_html(html)
     if origin:
@@ -257,6 +279,7 @@ def attach_article_bodies(items: list, workers=12, selenium_budget_sec=600) -> d
     except Exception as e:
         print(f"   ⚠️ Selenium 본문 보강 실패: {type(e).__name__}: {str(e)[:80]}")
     stat = {"원문": 0, "네이버": 0, "없음": 0}
+    why = {}
     for it in cands:
         if it.get("본문"):
             stat["원문"] += 1
@@ -266,5 +289,11 @@ def attach_article_bodies(items: list, workers=12, selenium_budget_sec=600) -> d
         else:
             it["본문"], it["본문출처"] = "", "없음"
             stat["없음"] += 1
+            k = (urlsplit(it.get("링크", "")).netloc.replace("www.", "") or "링크없음", it.pop("_why", "") or "원인 미상")
+            why[k] = why.get(k, 0) + 1
         it.pop("_naver_body", None)
+    if why:   # 어떤 사이트가 왜 실패했는지 로그로 남긴다 (고칠 곳 찾는 용도)
+        print("   🔎 본문 수집 실패 사유 (사이트 / 사유 / 건수)")
+        for (dom, reason), n in sorted(why.items(), key=lambda x: -x[1])[:15]:
+            print(f"      {dom} / {reason} / {n}")
     return stat
