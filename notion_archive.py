@@ -226,6 +226,10 @@ def _payload(row: dict, collected: str) -> dict:
     body = {"parent": {"type": "data_source_id", "data_source_id": _ds_id()}, "properties": props}
     if text:
         body["children"] = _body_blocks(text, row.get("본문MD") if row["구분"] == "뉴스" else None)
+    if row.get("함께"):   # 같은 사건을 다룬 텔레그램·영상을 한 줄로 표시 (본문 맨 위)
+        names = " · ".join(dict.fromkeys(f"{k} {s}" for k, s in row["함께"]))[:1800]
+        body["children"] = [{"object": "block", "type": "paragraph",
+                             "paragraph": {"rich_text": _rt(f"함께 나온 곳 — {names}")}}] + body.get("children", [])
     if row["구분"] == "영상":
         thumb = _thumb_blocks(row["링크"])
         if thumb:

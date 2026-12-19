@@ -18,6 +18,12 @@ _NOISE = re.compile(r"지방\s?이전|공론화|시민참여단|신규 원전|�
                     r"청년.{0,6}(?:지원|아카데미)|K뉴딜|오세훈|지자체|시의회|도의회|구청|군수|시장 후보|"
                     r"로또|당첨금|췌장암|암 신호|건강검진|"
                     r"(?:아파트|오피스텔).{0,8}\d[\d,]*\s?(?:가구|세대)|노조|파업|경기도|서울시|부산시|대구시|충북|충남|전북|경남|경북|국가계획")
+# 기사 성격이 투자와 무관한 것: 운세·칼럼·서평·미담·기부·국내 통상 일정·소비 트렌드 등
+_JUNK = re.compile(r"오늘의 운세|운세|띠별|별자리|북스&|책마을|토요칼럼|경제읽기|호모 인베스티쿠스|[가-힣]{2,4}의 [가-힣]+ 칼럼|\d면\b|조간|"
+                   r"광복회|온기|나눔터|기부|후원|성금|봉사|전달식|독도|영유권|브렉시트|빅뱅|우주론|"
+                   r"비관세장벽|통상본부장|무역협정|\bFTA\b|암참|한미 관세|대미투자 1호|"
+                   r"에브리타임|냉동김밥|정관장|풀무원|동탄百|명품매출|백화점|코스트코|맛집|"
+                   r"국민연금 왜|재경부|한은 반발|공공 AI인프라|AI 실험실|피지컬AI 밸리|SNS 무한 스크롤")
 _US = re.compile(r"美|미국|뉴욕|월가|나스닥|다우|S&P|필라델피아|연준|FOMC|파월|베선트|러트닉|트럼프|국채|달러|"
                  r"엔비디아|애플|마이크론|테슬라|구글|알파벳|아마존|메타\b|마이크로소프트|MS\b|오픈AI|앤트로픽|팔란티어|브로드컴|AMD|인텔|오라클|퀄컴|넷플릭스|스페이스X|TSMC|버핏|버리|젠슨 황|CES")
 _MINE = re.compile(r"예금금리|대출금리|연체율|청약|분양|아파트|검단|집값|전세|월세|주담대|주택담보|특례대출|디딤돌|버팀목|재건축|재개발|부동산|주택|양도세|취득세|종부세|재산세|보유세|상속|증여|"
@@ -30,7 +36,7 @@ _GLOBAL = re.compile(r"반도체|D램|HBM|낸드|파운드리|AI|인공지능|�
 
 
 def is_relevant(title: str) -> bool:
-    if _ALWAYS_DROP.search(title) or _NOISE.search(title):
+    if _ALWAYS_DROP.search(title) or _NOISE.search(title) or _JUNK.search(title):
         return False
     if _US.search(title) or _MINE.search(title):
         return True
@@ -73,6 +79,7 @@ def _outlet(row: dict) -> str:
     return u.netloc.replace("www.", "") or row.get("출처", "")
 
 
+CROSS = 0.25
 THRESHOLD = 0.20   # 0.30→0.20: 같은 사건을 다르게 쓴 제목도 한 묶음으로 (오늘 데이터 기준 227→약 190묶음)
 
 
@@ -149,7 +156,7 @@ def _keep_other(r: dict) -> bool:
         if _NOISE.search(title) or _BOND_EM.search(title) or (_COMMOD.search(title) and not _GOLD.search(title)):
             return False
         return is_relevant(title)
-    if kind in ("영상", "텔레그램") and _NOISE.search(title):
+    if kind in ("영상", "텔레그램") and (_NOISE.search(title) or _JUNK.search(title)):
         return False
     if kind == "텔레그램" and _BOND_EM.search(title):
         return False
@@ -176,7 +183,23 @@ def refine(rows: list[dict]) -> tuple[list[dict], str]:
     reps = []
     for group in cluster(kept):
         reps.append({**group[0], "보도수": len({_outlet(r) for r in group})})
+    # 뉴스·텔레그램·영상 사이 같은 사건: 뉴스(없으면 가장 본문 긴 것) 한 건으로 합치고 '함께'에 나온 곳을 남긴다
+    # '소중한추억.' 채널은 제목이 '매크로 / 산업전략' 같은 라벨뿐이라 제목으로는 같은 사건을 알 수 없어 합치지 않는다
+    mergeable = lambda r: r["구분"] in ("텔레그램", "영상") and r["출처"] != "소중한추억."
+    pool = reps + [r for r in others if mergeable(r)]
+    merged, absorbed = [], 0
+    for group in cluster(pool, CROSS):
+        lead = next((r for r in group if r["구분"] == "뉴스"), group[0])
+        rest = [r for r in group if r is not lead]
+        if rest:
+            absorbed += len(rest)
+            lead = {**lead, "함께": [(r["구분"], r["출처"]) for r in rest],
+                    "보도수": (lead.get("보도수") or 1) + len({_outlet(r) for r in rest})}
+        merged.append(lead)
+    others = [r for r in others if not mergeable(r)] + [r for r in merged if r["구분"] in ("텔레그램", "영상")]
+    reps = [r for r in merged if r["구분"] == "뉴스"]
     reps.sort(key=lambda r: -r["보도수"])
     note = (f"뉴스 {len(news)}건 → 관심 밖 {len(news) - len(kept)}건 제외 → 비슷한 기사 묶어 {len(reps)}건"
-            f" / 텔레그램·PDF·영상 {len(others_all)}건 중 관심 밖·중복 {len(others_all) - len(others)}건 제외(같은 주제 {dup}건 포함)")
+            f" / 텔레그램·PDF·영상 {len(others_all)}건 중 관심 밖·중복 {len(others_all) - len(others)}건 제외(같은 주제 {dup}건 포함)"
+            f" / 뉴스·텔레그램·영상 같은 사건 {absorbed}건 합침")
     return reps + others, note
