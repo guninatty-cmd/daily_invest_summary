@@ -19,7 +19,7 @@ _NOISE = re.compile(r"지방\s?이전|공론화|시민참여단|신규 원전|�
                     r"로또|당첨금|췌장암|암 신호|건강검진|"
                     r"(?:아파트|오피스텔).{0,8}\d[\d,]*\s?(?:가구|세대)|노조|파업|경기도|서울시|부산시|대구시|충북|충남|전북|경남|경북|국가계획")
 # 기사 성격이 투자와 무관한 것: 운세·칼럼·서평·미담·기부·국내 통상 일정·소비 트렌드 등
-_JUNK = re.compile(r"오늘의 운세|운세|띠별|별자리|북스&|책마을|토요칼럼|경제읽기|호모 인베스티쿠스|[가-힣]{2,4}의 [가-힣]+ 칼럼|\d면\b|조간|"
+_JUNK = re.compile(r"올리브영|K뷰티|매장 오픈|오늘의 운세|운세|띠별|별자리|북스&|책마을|토요칼럼|경제읽기|호모 인베스티쿠스|[가-힣]{2,4}의 [가-힣]+ 칼럼|\d면\b|조간|"
                    r"광복회|온기|나눔터|기부|후원|성금|봉사|전달식|독도|영유권|브렉시트|빅뱅|우주론|"
                    r"비관세장벽|통상본부장|무역협정|\bFTA\b|암참|한미 관세|대미투자 1호|"
                    r"에브리타임|냉동김밥|정관장|풀무원|동탄百|명품매출|백화점|코스트코|맛집|"
@@ -35,14 +35,22 @@ _GLOBAL = re.compile(r"반도체|D램|HBM|낸드|파운드리|AI|인공지능|�
                      r"환율|엔화|위안|유가|원유|금값|구리|원자재|금리|물가|인플레|고용|관세|수출|무역|中|중국|日|일본|유럽|EU|대만|ETF|비트코인|증시|IPO|빅테크")
 
 
+# 2026-12-22: 직접적인 미국 주식 기사만 남긴다. 한국은행·청약·부동산·세금·국내 종목/정책은 제외.
+_US_STRONG = re.compile(r"뉴욕|월가|나스닥|다우|S&P|필라델피아|연준|FOMC|파월|베선트|"
+                        r"엔비디아|애플|마이크론|테슬라|구글|알파벳|아마존|메타\b|마이크로소프트|MS\b|오픈AI|앤트로픽|팔란티어|브로드컴|AMD|인텔|오라클|퀄컴|넷플릭스|스페이스X|TSMC|버핏|젠슨 황|CES|"
+                        r"미국 (?:증시|주식|국채|금리|물가|고용|CPI|PCE|상원|하원)|美 (?:증시|주식|국채|금리|물가|고용|CPI|PCE|상원|하원)|국채금리|PCE|CPI")
+_US_WEAK = re.compile(r"美|미국|트럼프|러트닉|달러|국채")
+
+
 def is_relevant(title: str) -> bool:
-    if _ALWAYS_DROP.search(title) or _NOISE.search(title) or _JUNK.search(title):
+    if _ALWAYS_DROP.search(title) or _NOISE.search(title) or _JUNK.search(title) or _MINE.search(title):
         return False
-    if _US.search(title) or _MINE.search(title):
+    if _US_STRONG.search(title):
         return True
-    if _DOMESTIC.search(title) or _POLITICS.search(title):
-        return False
-    return bool(_GLOBAL.search(title))
+    # 약한 단서(美·미국·달러…)는 국내 종목·정치 기사가 아닐 때만
+    if _US_WEAK.search(title):
+        return not (_DOMESTIC.search(title) or _POLITICS.search(title))
+    return False
 
 
 def _grams(text: str) -> Counter:
