@@ -166,19 +166,34 @@ def _clean_url(url: str) -> str:
 _tl = __import__("threading").local()   # 스레드별 마지막 실패 사유 (진단 집계용)
 
 
-def _get(url: str, timeout=8):
+_naver_gate = __import__("threading").BoundedSemaphore(4)   # 네이버는 동시 접속을 줄여야 타임아웃이 안 난다
+
+
+def _get(url: str, timeout=8, tries=1):
     url = _clean_url(url)
     _tl.why = ""
-    try:
-        r = requests.get(url, headers=HEADERS, timeout=timeout)
-        if r.status_code in (403, 406, 429, 503) or (r.status_code == 200 and len(r.text) < 3000):
-            # 차단·축약으로 보이면 모바일 UA + 검색 유입 Referer 로 한 번 더
-            if r.status_code == 429:
-                time.sleep(2)
-            r = requests.get(url, headers={**HEADERS, "User-Agent": MOBILE_UA, "Referer": "https://www.google.com/"}, timeout=timeout)
-    except Exception as e:
-        _tl.why = f"접속오류:{type(e).__name__}"
-        raise
+    last = None
+    for attempt in range(tries):
+        try:
+            r = requests.get(url, headers=HEADERS, timeout=timeout)
+            if r.status_code in (403, 406, 429, 503) or (r.status_code == 200 and len(r.text) < 3000):
+                # 차단·축약으로 보이면 모바일 UA + 검색 유입 Referer 로 한 번 더
+                if r.status_code == 429:
+                    time.sleep(2 + attempt * 2)
+                r = requests.get(url, headers={**HEADERS, "User-Agent": MOBILE_UA, "Referer": "https://www.google.com/"}, timeout=timeout)
+            if r.status_code in (429, 500, 502, 503, 504) and attempt + 1 < tries:
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            last = None
+            break
+        except Exception as e:
+            last = e
+            _tl.why = f"접속오류:{type(e).__name__}"
+            if attempt + 1 < tries:
+                time.sleep(1.5 * (attempt + 1))
+                continue
+    if last is not None:
+        raise last
     if r.status_code != 200:
         _tl.why = f"HTTP {r.status_code}"
         return ""
@@ -213,15 +228,18 @@ def _fetch_via_requests(it: dict):
         else:
             it["_why"] = getattr(_tl, "why", "") or "본문 추출 실패(선택자 불일치)"
         return
-    try:
-        html = _get(url, timeout=6)
-        if not html:   # 막히면 모바일 주소로 한 번 더 (n.news.naver.com/mnews/article/OID/AID -> m.news.naver.com/article/OID/AID)
-            m = re.search(r"/article/(?:newspaper/)?(\d{3})/(\d+)", url)
-            if m:
-                html = _get(f"https://m.news.naver.com/article/{m[1]}/{m[2]}", timeout=6)
-    except Exception:
-        it["_why"] = getattr(_tl, "why", "") or "예외"
-        return
+    m = re.search(r"/article/(?:newspaper/)?(\d{3})/(\d+)", url)
+    html = ""
+    with _naver_gate:
+        for u in [url] + ([f"https://m.news.naver.com/article/{m[1]}/{m[2]}"] if m else []):
+            try:
+                html = _get(u, timeout=10, tries=2)
+            except Exception:
+                html = ""
+            if html:
+                break
+    if not html and not getattr(_tl, "why", ""):
+        _tl.why = "빈 응답"
     if not html:
         it["_why"] = "네이버 " + (getattr(_tl, "why", "") or "빈 응답")
         return
@@ -274,6 +292,17 @@ def attach_article_bodies(items: list, workers=12, selenium_budget_sec=600) -> d
     cands = sorted(items, key=lambda it: it.get("후보") != "Y")   # 후보 먼저
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
         list(ex.map(_fetch_via_requests, cands))
+    # 네이버가 몰려서 막은 기사는 천천히 한 번 더 (동시 3개)
+    again = [it for it in cands if not it.get("본문") and not it.get("_naver_body") and is_naver(it.get("링크", ""))]
+    if again:
+        print(f"   ↻ 네이버 본문 {len(again)}건 천천히 재시도")
+        t0 = time.time()
+        def _slow(it):
+            if time.time() - t0 < 300:
+                time.sleep(0.4)
+                _fetch_via_requests(it)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
+            list(ex.map(_slow, again))
     try:
         _fetch_via_selenium(cands, selenium_budget_sec)
     except Exception as e:

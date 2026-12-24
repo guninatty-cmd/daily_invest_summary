@@ -87,7 +87,7 @@ def _outlet(row: dict) -> str:
     return u.netloc.replace("www.", "") or row.get("출처", "")
 
 
-CROSS = 0.25
+CROSS = 0.20
 THRESHOLD = 0.20   # 0.30→0.20: 같은 사건을 다르게 쓴 제목도 한 묶음으로 (오늘 데이터 기준 227→약 190묶음)
 
 
@@ -189,11 +189,14 @@ def refine(rows: list[dict]) -> tuple[list[dict], str]:
             others = [r for r in others if r["구분"] != kind or id(r) in keep_ids]
     kept = [r for r in news if is_relevant(r["제목"])]
     reps = []
+    def _rel(r):
+        return {"구분": r["구분"], "출처": r.get("출처", ""), "제목": r["제목"], "링크": r.get("링크", "")}
     for group in cluster(kept):
-        reps.append({**group[0], "보도수": len({_outlet(r) for r in group})})
+        reps.append({**group[0], "보도수": len({_outlet(r) for r in group}),
+                     "관련": [_rel(r) for r in group[1:] if r.get("링크")]})
     # 뉴스·텔레그램·영상 사이 같은 사건: 뉴스(없으면 가장 본문 긴 것) 한 건으로 합치고 '함께'에 나온 곳을 남긴다
     # '소중한추억.' 채널은 제목이 '매크로 / 산업전략' 같은 라벨뿐이라 제목으로는 같은 사건을 알 수 없어 합치지 않는다
-    mergeable = lambda r: r["구분"] in ("텔레그램", "영상") and r["출처"] != "소중한추억."
+    mergeable = lambda r: r["구분"] == "텔레그램" and r["출처"] != "소중한추억."   # 영상은 유튜브 탭에서 따로 본다
     pool = reps + [r for r in others if mergeable(r)]
     merged, absorbed = [], 0
     for group in cluster(pool, CROSS):
@@ -201,7 +204,20 @@ def refine(rows: list[dict]) -> tuple[list[dict], str]:
         rest = [r for r in group if r is not lead]
         if rest:
             absorbed += len(rest)
+            rel = list(lead.get("관련", []))
+            for r in rest:
+                if r["구분"] == "뉴스":
+                    rel.append(_rel(r))
+                    rel.extend(r.get("관련", []))
+                elif r.get("링크"):
+                    rel.append(_rel(r))
+            seen_l, uniq = {lead.get("링크", "")}, []
+            for x in rel:
+                if x["링크"] and x["링크"] not in seen_l:
+                    seen_l.add(x["링크"])
+                    uniq.append(x)
             lead = {**lead, "함께": [(r["구분"], r["출처"]) for r in rest],
+                    "관련": uniq[:12],
                     "보도수": (lead.get("보도수") or 1) + len({_outlet(r) for r in rest})}
         merged.append(lead)
     others = [r for r in others if not mergeable(r)] + [r for r in merged if r["구분"] in ("텔레그램", "영상")]

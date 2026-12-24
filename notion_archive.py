@@ -226,10 +226,16 @@ def _payload(row: dict, collected: str) -> dict:
     body = {"parent": {"type": "data_source_id", "data_source_id": _ds_id()}, "properties": props}
     if text:
         body["children"] = _body_blocks(text, row.get("본문MD") if row["구분"] == "뉴스" else None)
-    if row.get("함께"):   # 같은 사건을 다룬 텔레그램·영상을 한 줄로 표시 (본문 맨 위)
-        names = " · ".join(dict.fromkeys(f"{k} {s}" for k, s in row["함께"]))[:1800]
-        body["children"] = [{"object": "block", "type": "paragraph",
-                             "paragraph": {"rich_text": _rt(f"함께 나온 곳 — {names}")}}] + body.get("children", [])
+    rel = [x for x in row.get("관련", []) if str(x.get("링크", "")).startswith("http")]
+    if rel:   # 같은 사건을 다룬 다른 기사·텔레그램·영상을 본문 맨 아래에 링크로 (대시보드가 이 구역을 따로 보여준다)
+        kids = body.get("children", [])
+        kids = kids + [{"object": "block", "type": "heading_3",
+                        "heading_3": {"rich_text": _rt("관련 기사·텔레그램")}}]
+        for x in rel[:12]:
+            label = f'{x["구분"]} · {x["출처"]} · {x["제목"]}'[:180]
+            kids.append({"object": "block", "type": "bulleted_list_item",
+                         "bulleted_list_item": {"rich_text": [{"type": "text", "text": {"content": label, "link": {"url": x["링크"]}}}]}})
+        body["children"] = kids
     if row["구분"] == "영상":
         thumb = _thumb_blocks(row["링크"])
         if thumb:
