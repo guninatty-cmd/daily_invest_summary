@@ -287,6 +287,77 @@ def _fetch_via_selenium(items: list, budget_sec: int):
         driver.quit()
 
 
+
+# ── 본문을 못 받은 기사: 제목으로 검색해 같은 기사를 실어 준 다른 곳(포털·다른 언론사)에서 찾는다 ──
+_SKIP_DOMAINS = ("youtube.com", "youtu.be", "facebook.com", "instagram.com", "x.com", "twitter.com", "t.me", "blog.naver.com", "cafe.naver.com",
+                 "tistory.com", "brunch.co.kr", "namu.wiki", "wikipedia.org", "dcinside.com", "fmkorea.com", "google.", "bing.com", "duckduckgo.com")
+
+
+def _search_links(query: str) -> list:
+    from urllib.parse import quote, unquote, parse_qs
+    out = []
+    try:
+        r = requests.get("https://html.duckduckgo.com/html/?q=" + quote(query), headers=HEADERS, timeout=10)
+        if r.status_code == 200:
+            for a in BeautifulSoup(r.text, "html.parser").select("a.result__a"):
+                h = a.get("href", "")
+                if "uddg=" in h:
+                    h = unquote(parse_qs(urlsplit(h).query).get("uddg", [""])[0])
+                if h.startswith("http"):
+                    out.append(h)
+    except Exception:
+        pass
+    if len(out) < 3:
+        try:
+            r = requests.get("https://www.bing.com/search?setlang=ko&q=" + quote(query), headers=HEADERS, timeout=10)
+            if r.status_code == 200:
+                for a in BeautifulSoup(r.text, "html.parser").select("li.b_algo h2 a"):
+                    h = a.get("href", "")
+                    if h.startswith("http"):
+                        out.append(h)
+        except Exception:
+            pass
+    return out
+
+
+def _title_tokens(t: str) -> set:
+    return {w for w in re.findall(r"[가-힣A-Za-z0-9]{2,}", t)}
+
+
+def _fetch_via_search(it: dict):
+    """제목 검색 결과에서 같은 기사로 보이는 페이지의 본문을 받는다. 못 찾으면 아무것도 바꾸지 않는다."""
+    title = re.sub(r"\s+", " ", it.get("제목", "")).strip()
+    if len(title) < 8:
+        return
+    want = _title_tokens(title)
+    if len(want) < 3:
+        return
+    own = urlsplit(it.get("링크", "")).netloc.replace("www.", "")
+    tried = 0
+    for url in _search_links(f'"{title}"')[:8]:
+        host = urlsplit(url).netloc.replace("www.", "")
+        if not host or host == own or any(d in host for d in _SKIP_DOMAINS):
+            continue
+        tried += 1
+        if tried > 3:
+            break
+        try:
+            html = _get(url, timeout=8)
+        except Exception:
+            continue
+        if not html:
+            continue
+        soup = BeautifulSoup(html, "html.parser")
+        head = " ".join(x.get_text(" ", strip=True) for x in soup.select("title, h1, meta[property='og:title']")[:3]) + " " + (
+            (soup.select_one("meta[property='og:title']") or {}).get("content", "") if soup.select_one("meta[property='og:title']") else "")
+        if len(want & _title_tokens(head)) / len(want) < 0.6:
+            continue   # 다른 기사
+        body = extract_body(html)
+        if body and len(body) >= 300:
+            it["본문"], it["본문출처"], it["본문MD"] = body, "검색", getattr(body, "blocks", None)
+            return
+
+
 def attach_article_bodies(items: list, workers=12, selenium_budget_sec=600) -> dict:
     """모든 기사에 본문을 붙인다(네이버 링크는 언론사 원문 링크로 교체). 반환: 집계 dict"""
     cands = sorted(items, key=lambda it: it.get("후보") != "Y")   # 후보 먼저
@@ -303,6 +374,18 @@ def attach_article_bodies(items: list, workers=12, selenium_budget_sec=600) -> d
                 _fetch_via_requests(it)
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
             list(ex.map(_slow, again))
+    # 그래도 본문이 없는 기사: 제목으로 검색해 다른 곳에 실린 같은 기사를 찾는다 (최대 150건, 5분)
+    miss = [it for it in cands if not it.get("본문") and not it.get("_naver_body")][:150]
+    if miss:
+        print(f"   🔍 본문 없는 {len(miss)}건 제목 검색으로 보충 시도")
+        t1 = time.time()
+        def _srch(it):
+            if time.time() - t1 < 300:
+                _fetch_via_search(it)
+                time.sleep(0.3)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
+            list(ex.map(_srch, miss))
+        print(f"   🔍 검색으로 {sum(1 for it in miss if it.get('본문'))}건 보충")
     try:
         _fetch_via_selenium(cands, selenium_budget_sec)
     except Exception as e:
