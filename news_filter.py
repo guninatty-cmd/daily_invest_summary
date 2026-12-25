@@ -200,7 +200,12 @@ def refine(rows: list[dict]) -> tuple[list[dict], str]:
     pool = reps + [r for r in others if mergeable(r)]
     merged, absorbed = [], 0
     for group in cluster(pool, CROSS):
-        lead = next((r for r in group if r["구분"] == "뉴스"), group[0])
+        news_in = [r for r in group if r["구분"] == "뉴스"]
+        lead = max(news_in, key=lambda r: len(r.get("본문") or "")) if news_in else group[0]
+        if news_in and len(lead.get("본문") or "") < 200:   # 대표 기사 본문을 못 받았으면 같은 사건을 다룬 다른 기사 본문을 쓴다
+            alt = max((r for r in group if r is not lead and len(r.get("본문") or "") >= 200), key=lambda r: len(r["본문"]), default=None)
+            if alt:
+                lead = {**lead, "본문": alt["본문"], "본문출처": "다른 기사", "본문MD": alt.get("본문MD")}
         rest = [r for r in group if r is not lead]
         if rest:
             absorbed += len(rest)
@@ -227,3 +232,15 @@ def refine(rows: list[dict]) -> tuple[list[dict], str]:
             f" / 텔레그램·PDF·영상 {len(others_all)}건 중 관심 밖·중복 {len(others_all) - len(others)}건 제외(같은 주제 {dup}건 포함)"
             f" / 뉴스·텔레그램·영상 같은 사건 {absorbed}건 합침")
     return reps + others, note
+
+
+def export_rules(path="filter_rules.json"):
+    """관심 밖 규칙의 원본(이 파일)을 JSON 으로 내보낸다. 대시보드는 sync_rules.py 로 이 값을 받아 쓴다."""
+    import json
+    d = {"drop": _ALWAYS_DROP, "noise": _NOISE, "junk": _JUNK, "mine": _MINE, "us_strong": _US_STRONG,
+         "us_weak": _US_WEAK, "domestic": _DOMESTIC, "politics": _POLITICS}
+    json.dump({k: v.pattern for k, v in d.items()}, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+
+
+if __name__ == "__main__":
+    export_rules()

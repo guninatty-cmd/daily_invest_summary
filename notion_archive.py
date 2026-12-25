@@ -251,6 +251,10 @@ def upload(rows: list[dict], window, budget_sec: int = 1200) -> str:
     from news_filter import refine
     total = len(rows)
     rows, note = refine(rows)
+    if os.environ.get("NOTION_KEEP_TG_PDF") != "1":   # 대시보드에 안 보이는 텔레그램·PDF 행은 올리지 않는다 (원본은 드라이브 엑셀에 있음)
+        n_all = len(rows)
+        rows = [r for r in rows if r["구분"] not in ("텔레그램", "PDF")]
+        note += f" / 노션에 올리지 않은 텔레그램·PDF {n_all - len(rows)}건"
     print(f"🧹 {note}")
     started = time.monotonic()
     collected = f"{window[1]:%Y-%m-%d}"
